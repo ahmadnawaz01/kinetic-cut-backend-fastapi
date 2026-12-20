@@ -184,11 +184,29 @@ Indexes are automatically ensured at server startup in `app/db/mongodb.py`.
    - Document: `{ _id, email, name, password_hash, created_at }`
    - Index: `uniq_users_email` — unique on `{ email: 1 }`
 2. **`goals`**
-   - Document: `{ _id, user_id, gender, age, height_cm, current_weight_kg, target_weight_kg, current_bf_pct, target_bf_pct, activity_level, pace, bmr, tdee, daily_calorie_target, daily_deficit_target, total_deficit_kcal, estimated_days, start_date, ai_summary, is_active, created_at }`
+   - Document: `{ _id, user_id, gender, age, height_cm, height_feet, height_inches, current_weight_kg, target_weight_kg, current_bf_pct, target_bf_pct, activity_level, maintenance_mode, manual_tdee, pace, bmr, tdee, daily_calorie_target, daily_deficit_target, total_deficit_kcal, estimated_days, start_date, ai_summary, is_active, created_at }`
    - Index: `idx_goals_user_active` — `{ user_id: 1, is_active: 1 }`
    - Behavior: Creating a new goal sets any previous active goal for that user to `is_active: false`.
 3. **`daily_logs`**
-   - Document: `{ _id, user_id, date, entries: [{ entry_id, source, raw_text, items, calories, protein_g, carbs_g, fat_g, created_at }], total_calories, day_deficit, created_at, updated_at }`
+   - Document:
+     ```json
+     {
+       "_id": "...",
+       "user_id": "...",
+       "date": "2026-12-20",
+       "entries": [
+         { "entry_id": "...", "source": "voice|text", "raw_text": "...", "items": [], "calories": 535.0, "protein_g": 66.3, "carbs_g": 44.5, "fat_g": 7.6, "created_at": "..." }
+       ],
+       "total_calories": 535.0,
+       "activity_entries": [
+         { "activity_id": "...", "source": "voice|text", "raw_text": "...", "activities": [], "calories_burned": 420.0, "created_at": "..." }
+       ],
+       "total_calories_burned": 420.0,
+       "day_deficit": 2020.0,
+       "created_at": "...",
+       "updated_at": "..."
+     }
+     ```
    - Indexes:
      - `uniq_daily_logs_user_date` — unique compound on `{ user_id: 1, date: 1 }`
      - `idx_daily_logs_user_date_desc` — `{ user_id: 1, date: -1 }` for paginated history
@@ -213,7 +231,10 @@ Implemented in `app/services/math_engine.py`:
 - **Pace Mapping:** `slow`: `300 kcal/day` | `moderate`: `500 kcal/day` | `aggressive`: `750 kcal/day`
 - **Safe Calorie Floor:** `1200 kcal` (female) / `1500 kcal` (male)
 - **Estimated Days:** `ceil(total_deficit_kcal / daily_deficit_target)`
-- **Daily Deficit:** `day_deficit = active_goal.tdee - total_calories` (negative means surplus)
+- **Daily Deficit (`calculate_day_deficit`):** `day_deficit = (baseline_tdee + total_calories_burned) - total_calories_eaten` (positive = deficit, negative = surplus)
+- **Effective TDEE:** `effective_tdee = round(active_goal.tdee + total_calories_burned, 1)`
+
+> **Avoiding Double-Counting Activity Burn:** If a user logs daily workouts, cardio, steps, or sports dynamically via the activity endpoints, set `activity_level: "sedentary"` on their goal so workout calories aren't counted twice.
 
 ---
 
@@ -225,8 +246,10 @@ Implemented in `app/services/gemini_service.py`:
   - Uses a dedicated client configured with `http_options={"api_version": "v1beta"}` (where `gemini-transcribe-1` is served).
   - Supports `audio/webm`, `audio/mp4`, `audio/aac`, `audio/m4a` (and `audio/x-m4a`), `audio/wav` (`audio/x-wav`, `audio/wave`), and `audio/ogg` (including codec suffixes like `audio/webm;codecs=opus`).
   - Max file size: **10 MB**.
-- **Meal Parsing & Plan Summary (`gemini-3.5-flash-lite`):**
-  - Uses Pydantic **Structured Outputs** (`response_mime_type="application/json"`, `response_schema=ParsedMeal`).
+  - Reused by both meal and activity voice logging.
+- **Meal Parsing, Activity Parsing & Plan Summary (`gemini-3.5-flash-lite`):**
+  - Uses Pydantic **Structured Outputs** (`response_mime_type="application/json"`, `response_schema=ParsedMeal` / `ParsedActivity`).
+  - Activity parsing (`parse_activity_text`) injects the user's active goal `current_weight_kg` (or defaults to `70.0 kg`) so calorie-burn estimates are grounded in body weight.
   - Uses `ThinkingConfig(thinking_level=ThinkingLevel.MINIMAL)` when supported by the SDK.
   - Never passes unsupported parameters (`frequency_penalty`, `presence_penalty`, `temperature`, `top_p`, `top_k`).
   - Maps upstream HTTP `429` / `RESOURCE_EXHAUSTED` errors cleanly to HTTP `429 Too Many Requests` JSON.
@@ -347,9 +370,28 @@ Rate limit: `60/minute` | Auth: Bearer token.
 ### Goals
 
 #### `POST /api/v1/goals`
-Auth: Bearer token. Validates inputs, computes exact BMR/TDEE/deficit/days via `math_engine.py`, generates a 2–4 sentence `ai_summary` via `gemini-3.5-flash-lite`, deactivates previous active goals, and saves the new active goal.
+Auth: Bearer token. Validates inputs, converts height in feet (+ optional inches) to `height_cm` if provided, computes exact BMR/TDEE (or uses `manual_tdee` when `maintenance_mode="manual"`), calculates deficit/days via `math_engine.py`, generates a 2–4 sentence `ai_summary` via `gemini-3.5-flash-lite`, deactivates previous active goals, and saves the new active goal.
 
-**Request Body (target weight option):**
+**Request Body (onboarding with weight in kg, height in feet/inches, body fat %, and manual maintenance):**
+```json
+{
+  "gender": "male",
+  "age": 29,
+  "height_feet": 5,
+  "height_inches": 10,
+  "current_weight_kg": 80,
+  "target_weight_kg": 74,
+  "current_bf_pct": 21,
+  "target_bf_pct": 14,
+  "activity_level": "sedentary",
+  "maintenance_mode": "manual",
+  "manual_tdee": 2500,
+  "pace": "moderate",
+  "start_date": "2026-12-20"
+}
+```
+
+**Request Body (auto maintenance with `height_cm` and target weight):**
 ```json
 {
   "gender": "male",
@@ -358,6 +400,7 @@ Auth: Bearer token. Validates inputs, computes exact BMR/TDEE/deficit/days via `
   "current_weight_kg": 85,
   "target_weight_kg": 75,
   "activity_level": "moderate",
+  "maintenance_mode": "auto",
   "pace": "moderate",
   "start_date": "2026-12-20"
 }
@@ -368,17 +411,19 @@ Auth: Bearer token. Validates inputs, computes exact BMR/TDEE/deficit/days via `
 {
   "gender": "male",
   "age": 28,
-  "height_cm": 178,
+  "height_feet": 5.83,
   "current_weight_kg": 80,
   "current_bf_pct": 20,
   "target_bf_pct": 12,
-  "activity_level": "light",
+  "activity_level": "sedentary",
   "pace": "aggressive"
 }
 ```
-*Allowed enums:*
+*Allowed enums & options:*
 - `gender`: `"male" | "female"`
-- `activity_level`: `"sedentary" | "light" | "moderate" | "active" | "very_active"`
+- `height`: provide either `height_cm` OR `height_feet` (decimal like `5.83`, or integer feet with optional `height_inches` `0..11.9`)
+- `activity_level`: `"sedentary" | "light" | "moderate" | "active" | "very_active"` (default `"sedentary"`)
+- `maintenance_mode`: `"auto" | "manual"` (default `"auto"`; when `"manual"`, `manual_tdee` is required)
 - `pace`: `"slow" | "moderate" | "aggressive"`
 - `start_date`: optional `YYYY-MM-DD` (defaults to today)
 
@@ -388,22 +433,26 @@ Auth: Bearer token. Validates inputs, computes exact BMR/TDEE/deficit/days via `
   "id": "6b27e688eaa69cab3a79bfe8",
   "user_id": "6765...",
   "gender": "male",
-  "age": 30,
-  "height_cm": 180.0,
-  "current_weight_kg": 85.0,
-  "target_weight_kg": 75.0,
-  "current_bf_pct": null,
-  "target_bf_pct": null,
-  "activity_level": "moderate",
+  "age": 29,
+  "height_cm": 177.8,
+  "height_feet": 5.0,
+  "height_inches": 10.0,
+  "current_weight_kg": 80.0,
+  "target_weight_kg": 74.0,
+  "current_bf_pct": 21.0,
+  "target_bf_pct": 14.0,
+  "activity_level": "sedentary",
+  "maintenance_mode": "manual",
+  "manual_tdee": 2500.0,
   "pace": "moderate",
-  "bmr": 1830.0,
-  "tdee": 2836.5,
-  "daily_calorie_target": 2336.5,
+  "bmr": 1771.2,
+  "tdee": 2500.0,
+  "daily_calorie_target": 2000.0,
   "daily_deficit_target": 500.0,
-  "total_deficit_kcal": 77000.0,
-  "estimated_days": 154,
+  "total_deficit_kcal": 46200.0,
+  "estimated_days": 93,
   "start_date": "2026-12-20",
-  "ai_summary": "You are set up for steady fat loss by targeting 2336.5 kcal daily...",
+  "ai_summary": "You are set up for steady fat loss...",
   "is_active": true,
   "created_at": "2026-12-20T14:30:32Z"
 }
@@ -547,18 +596,123 @@ Auth: Bearer token. Saves a confirmed meal entry into the user's `daily_logs` do
 ---
 
 #### `DELETE /api/v1/logs/{log_date}/entries/{entry_id}`
-Auth: Bearer token. Deletes an entry belonging to the authenticated user on `log_date` (`YYYY-MM-DD`) and recalculates `total_calories` and `day_deficit`.
+Auth: Bearer token. Deletes a meal entry belonging to the authenticated user on `log_date` (`YYYY-MM-DD`) and recalculates `total_calories` and `day_deficit = (tdee + total_calories_burned) - total_calories`.
 
-**Response `200 OK`:** Updated `DailyLogResponse` schema (same as `POST /api/v1/logs/confirm`).
+**Response `200 OK`:** Updated `DailyLogResponse` schema (includes `activity_entries` and `total_calories_burned`).
 
 **Errors:** `404 Not Found` (date or entry not found / belongs to another user), `422` (invalid date format).
+
+---
+
+### Daily Activity Logging (Workouts, Cardio, Steps, Sports)
+
+Follows the exact same two-step parse-and-confirm pattern as meal logging. You can pass any `YYYY-MM-DD` date in `/activity/confirm` (or `/logs/confirm`) to log a selective/special day.
+
+#### `POST /api/v1/logs/activity/parse-voice`
+Auth: Bearer token. Preview only (does **not** save to DB).
+Accepts `multipart/form-data` with field name `file` (same MIME types & 10 MB limit as `/logs/parse-voice`). Calls `transcribe_audio()` (`gemini-transcribe-1`) → `parse_activity_text(raw_text, weight_kg)` (`gemini-3.5-flash-lite`).
+
+**Response `200 OK`:**
+```json
+{
+  "raw_text": "45 minute brisk walk about 5200 steps and 30 minutes weightlifting",
+  "parsed_activity": {
+    "activities": [
+      {
+        "name": "Brisk Walking",
+        "duration_min": 45.0,
+        "steps": 5200,
+        "intensity": "moderate",
+        "calories_burned": 240.0
+      },
+      {
+        "name": "Weightlifting",
+        "duration_min": 30.0,
+        "steps": null,
+        "intensity": "high",
+        "calories_burned": 180.0
+      }
+    ],
+    "total_calories_burned": 420.0,
+    "confidence_note": "Estimated using active goal body weight of 80 kg."
+  }
+}
+```
+
+---
+
+#### `POST /api/v1/logs/activity/parse-text`
+Auth: Bearer token. Preview only (does **not** save to DB). Uses active goal `current_weight_kg` (or `70.0 kg` default) for burn estimation.
+
+**Request Body:**
+```json
+{
+  "text": "45 min brisk walk and 30 min weightlifting"
+}
+```
+
+**Response `200 OK`:** Same schema as `POST /api/v1/logs/activity/parse-voice`.
+
+---
+
+#### `POST /api/v1/logs/activity/confirm`
+Auth: Bearer token. Upserts the user's `daily_logs` document for `date`, appends a new `ActivityEntry` with generated `activity_id`, and recalculates `total_calories_burned` and `day_deficit = (tdee + total_calories_burned) - total_calories`.
+
+**Request Body:**
+```json
+{
+  "date": "2026-12-20",
+  "source": "voice",
+  "raw_text": "45 min brisk walk and 30 min weightlifting",
+  "activities": [
+    {
+      "name": "Brisk Walking",
+      "duration_min": 45.0,
+      "steps": 5200,
+      "intensity": "moderate",
+      "calories_burned": 240.0
+    },
+    {
+      "name": "Weightlifting",
+      "duration_min": 30.0,
+      "steps": null,
+      "intensity": "high",
+      "calories_burned": 180.0
+    }
+  ],
+  "calories_burned": 420.0
+}
+```
+
+**Response `201 Created`:** Updated `DailyLogResponse` with `activity_entries`, `total_calories_burned`, `entries`, `total_calories`, and recalculated `day_deficit`.
+
+---
+
+#### `DELETE /api/v1/logs/{log_date}/activities/{activity_id}`
+Auth: Bearer token. Removes an activity entry owned by the authenticated user on `log_date` (`YYYY-MM-DD`) and recalculates `total_calories_burned` and `day_deficit`.
+
+**Response `200 OK`:** Updated `DailyLogResponse`.
+
+**Errors:** `404 Not Found` (date or activity not found / owned by another user), `422` (invalid date format).
+
+---
+
+#### `GET /api/v1/logs/{log_date}`
+Auth: Bearer token. Fetches meals (`entries`) and activities (`activity_entries`) for any selective/special date (`YYYY-MM-DD`).
+
+**Response `200 OK`:** `DailyLogResponse`.
+
+**Errors:** `404 Not Found` (no log saved for that date yet), `422` (invalid date format).
 
 ---
 
 ### Dashboard & History
 
 #### `GET /api/v1/dashboard?date=YYYY-MM-DD`
-Auth: Bearer token. Returns active goal summary, progress day number, today's totals, daily & cumulative deficit, remaining deficit to goal, logging streak, and today's entries.
+Auth: Bearer token. Returns active goal summary, progress day number, today's meal & activity totals, `effective_tdee` (`goal.tdee + total_calories_burned`), logging streak, both `entries` and `activity_entries`, and the **three headline deficit scores**:
+1. `total_deficit_kcal` — Total deficit required to reach the goal (also inside `goal.total_deficit_kcal`)
+2. `cumulative_deficit` — Cumulative net deficit logged so far since `goal.start_date`
+3. `day_deficit` — Selected date's net deficit: `(goal.tdee + total_calories_burned) - total_calories`
 
 **Response `200 OK`:**
 ```json
@@ -582,12 +736,16 @@ Auth: Bearer token. Returns active goal summary, progress day number, today's to
   "day_number": 1,
   "estimated_days": 154,
   "total_calories": 223.0,
+  "total_calories_burned": 420.0,
+  "effective_tdee": 3256.5,
   "calories_remaining": 2113.5,
-  "day_deficit": 2613.5,
-  "cumulative_deficit": 2613.5,
-  "remaining_deficit_to_goal": 74386.5,
+  "total_deficit_kcal": 77000.0,
+  "day_deficit": 3033.5,
+  "cumulative_deficit": 3033.5,
+  "remaining_deficit_to_goal": 73966.5,
   "logging_streak": 1,
-  "entries": [...]
+  "entries": [...],
+  "activity_entries": [...]
 }
 ```
 

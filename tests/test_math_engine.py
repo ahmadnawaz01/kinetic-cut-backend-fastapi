@@ -2,8 +2,10 @@ import math
 
 import pytest
 
+from app.schemas.goal import convert_height_to_cm
 from app.services.math_engine import (
     calculate_bmr,
+    calculate_day_deficit,
     calculate_goal_plan,
     calculate_tdee,
 )
@@ -91,3 +93,36 @@ def test_goal_plan_invalid_target_raises():
             activity_level="moderate",
             pace="moderate",
         )
+
+
+def test_calculate_day_deficit_positive_zero_and_surplus():
+    # Positive deficit with activity burn
+    assert calculate_day_deficit(baseline_tdee=2200.0, total_calories_eaten=1800.0, total_calories_burned=300.0) == 700.0
+    # Zero (exact maintenance)
+    assert calculate_day_deficit(baseline_tdee=2200.0, total_calories_eaten=2500.0, total_calories_burned=300.0) == 0.0
+    # Negative (calorie surplus)
+    assert calculate_day_deficit(baseline_tdee=2200.0, total_calories_eaten=2650.0, total_calories_burned=100.0) == -350.0
+    # Defaults to zero burned
+    assert calculate_day_deficit(baseline_tdee=2000.0, total_calories_eaten=1500.0) == 500.0
+
+
+def test_height_conversion_feet_and_manual_tdee():
+    assert convert_height_to_cm(None, 5, 10) == 177.8
+    assert convert_height_to_cm(None, 6.0, None) == 182.9
+
+    plan = calculate_goal_plan(
+        gender="male",
+        age=30,
+        height_cm=177.8,
+        current_weight_kg=80.0,
+        target_weight_kg=75.0,
+        current_bf_pct=None,
+        target_bf_pct=None,
+        activity_level="sedentary",
+        pace="moderate",
+        maintenance_mode="manual",
+        manual_tdee=2600.0,
+    )
+    assert plan.tdee == 2600.0
+    assert plan.daily_calorie_target == 2100.0
+    assert plan.daily_deficit_target == 500.0

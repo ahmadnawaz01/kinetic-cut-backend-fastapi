@@ -17,9 +17,10 @@ os.environ.setdefault("GEMINI_API_KEY", "test_gemini_key")
 os.environ.setdefault("ALLOWED_ORIGINS", "http://localhost:3000")
 
 from app.core.exceptions import GeminiRateLimitError
+from app.core.limiter import limiter
 from app.db.mongodb import get_database
 from app.main import create_app
-from app.schemas.log import MealItem, ParsedMeal
+from app.schemas.log import ActivityItem, MealItem, ParsedActivity, ParsedMeal
 
 
 @dataclass
@@ -131,6 +132,7 @@ def fake_db():
 
 @pytest.fixture()
 def client(fake_db: FakeDB):
+    limiter.reset()
     app = create_app()
     app.dependency_overrides[get_database] = lambda: fake_db
 
@@ -394,3 +396,180 @@ def test_gemini_429_returns_clean_json(client: TestClient):
         )
     assert resp.status_code == 429
     assert resp.json()["error"] == "ai_rate_limit_exceeded"
+
+
+def _sample_parsed_activity() -> ParsedActivity:
+    return ParsedActivity(
+        activities=[
+            ActivityItem(
+                name="Brisk Walking",
+                duration_min=45.0,
+                steps=5200,
+                intensity="moderate",
+                calories_burned=240.0,
+            ),
+            ActivityItem(
+                name="Weightlifting",
+                duration_min=30.0,
+                steps=None,
+                intensity="high",
+                calories_burned=180.0,
+            ),
+        ],
+        total_calories_burned=420.0,
+        confidence_note="Estimated using user body weight of 80 kg.",
+    )
+
+
+def test_goal_with_height_feet_and_manual_maintenance(client: TestClient):
+    token = _register_user(client, email="feet@example.com").json()["access_token"]
+
+    with patch(
+        "app.routers.goals.generate_plan_summary",
+        new=AsyncMock(return_value="Custom maintenance plan looks great."),
+    ):
+        resp = client.post(
+            "/api/v1/goals",
+            headers=_auth_header(token),
+            json={
+                "gender": "male",
+                "age": 29,
+                "height_feet": 5,
+                "height_inches": 10,
+                "current_weight_kg": 80,
+                "target_weight_kg": 74,
+                "current_bf_pct": 21.0,
+                "target_bf_pct": 14.0,
+                "activity_level": "sedentary",
+                "maintenance_mode": "manual",
+                "manual_tdee": 2500.0,
+                "pace": "moderate",
+                "start_date": "2026-12-20",
+            },
+        )
+    assert resp.status_code == 201
+    g = resp.json()
+    assert g["height_cm"] == 177.8
+    assert g["height_feet"] == 5
+    assert g["height_inches"] == 10
+    assert g["maintenance_mode"] == "manual"
+    assert g["tdee"] == 2500.0
+    assert g["daily_calorie_target"] == 2000.0
+
+
+def test_activity_logging_dashboard_selective_date_and_idor(client: TestClient):
+    token_a = _register_user(client, email="acta@example.com", name="Act A").json()["access_token"]
+    token_b = _register_user(client, email="actb@example.com", name="Act B").json()["access_token"]
+
+    with patch(
+        "app.routers.goals.generate_plan_summary",
+        new=AsyncMock(return_value="Sedentary baseline set for dynamic activity logging."),
+    ):
+        goal_resp = client.post(
+            "/api/v1/goals",
+            headers=_auth_header(token_a),
+            json={
+                "gender": "male",
+                "age": 30,
+                "height_cm": 180,
+                "current_weight_kg": 80,
+                "target_weight_kg": 75,
+                "activity_level": "sedentary",
+                "pace": "moderate",
+                "start_date": "2026-12-18",
+            },
+        )
+        assert goal_resp.status_code == 201
+        baseline_tdee = goal_resp.json()["tdee"]
+        total_deficit_goal = goal_resp.json()["total_deficit_kcal"]
+
+    parsed_activity = _sample_parsed_activity()
+    parsed_meal = _sample_parsed_meal()
+
+    # Activity parse-text (preview only, no DB write)
+    with patch(
+        "app.routers.logs.parse_activity_text",
+        new=AsyncMock(return_value=parsed_activity),
+    ) as mock_parse:
+        pa = client.post(
+            "/api/v1/logs/activity/parse-text",
+            headers=_auth_header(token_a),
+            json={"text": "45 min brisk walk and 30 min weightlifting"},
+        )
+        assert pa.status_code == 200
+        assert pa.json()["parsed_activity"]["total_calories_burned"] == 420.0
+        mock_parse.assert_awaited_once_with(
+            "45 min brisk walk and 30 min weightlifting",
+            weight_kg=80.0,
+        )
+
+    # Confirm meal on a selective/special date
+    special_date = "2026-12-19"
+    meal_confirm = client.post(
+        "/api/v1/logs/confirm",
+        headers=_auth_header(token_a),
+        json={
+            "date": special_date,
+            "source": "text",
+            "raw_text": "chicken and rice",
+            "items": [item.model_dump() for item in parsed_meal.items],
+            "calories": 535.0,
+            "protein_g": 66.3,
+            "carbs_g": 44.5,
+            "fat_g": 7.6,
+        },
+    )
+    assert meal_confirm.status_code == 201
+
+    # Confirm activity on the same date
+    act_confirm = client.post(
+        "/api/v1/logs/activity/confirm",
+        headers=_auth_header(token_a),
+        json={
+            "date": special_date,
+            "source": "voice",
+            "raw_text": "45 min brisk walk and 30 min weightlifting",
+            "activities": [item.model_dump() for item in parsed_activity.activities],
+            "calories_burned": 420.0,
+        },
+    )
+    assert act_confirm.status_code == 201
+    act_data = act_confirm.json()
+    assert act_data["total_calories"] == 535.0
+    assert act_data["total_calories_burned"] == 420.0
+    expected_deficit = round((baseline_tdee + 420.0) - 535.0, 1)
+    assert act_data["day_deficit"] == expected_deficit
+    activity_id = act_data["activity_entries"][0]["activity_id"]
+
+    # Selective day lookup
+    by_date = client.get(f"/api/v1/logs/{special_date}", headers=_auth_header(token_a))
+    assert by_date.status_code == 200
+    assert len(by_date.json()["entries"]) == 1
+    assert len(by_date.json()["activity_entries"]) == 1
+
+    # Dashboard reflects burned calories, effective_tdee, and all three deficit scores
+    dash = client.get(f"/api/v1/dashboard?date={special_date}", headers=_auth_header(token_a))
+    assert dash.status_code == 200
+    d = dash.json()
+    assert d["total_calories_burned"] == 420.0
+    assert d["effective_tdee"] == round(baseline_tdee + 420.0, 1)
+    assert d["total_deficit_kcal"] == total_deficit_goal
+    assert d["day_deficit"] == expected_deficit
+    assert d["cumulative_deficit"] == expected_deficit
+    assert len(d["activity_entries"]) == 1
+
+    # Cross-user IDOR protection
+    idor_del = client.delete(
+        f"/api/v1/logs/{special_date}/activities/{activity_id}",
+        headers=_auth_header(token_b),
+    )
+    assert idor_del.status_code == 404
+
+    # Delete own activity recalculates day_deficit cleanly
+    own_del = client.delete(
+        f"/api/v1/logs/{special_date}/activities/{activity_id}",
+        headers=_auth_header(token_a),
+    )
+    assert own_del.status_code == 200
+    assert own_del.json()["total_calories_burned"] == 0.0
+    assert own_del.json()["day_deficit"] == round(baseline_tdee - 535.0, 1)

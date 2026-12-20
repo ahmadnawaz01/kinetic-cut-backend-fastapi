@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from app.core.config import get_settings
 from app.core.exceptions import GeminiRateLimitError, GeminiServiceError
-from app.schemas.log import ParsedMeal
+from app.schemas.log import ParsedActivity, ParsedMeal
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +136,48 @@ def _parse_meal_text_sync(text: str) -> ParsedMeal:
         raise GeminiServiceError("AI returned an invalid meal structure. Please try again.") from exc
 
 
+def _parse_activity_text_sync(raw_text: str, weight_kg: float) -> ParsedActivity:
+    settings = get_settings()
+    client = _get_genai_client()
+
+    # IMPORTANT: Do NOT pass frequency_penalty, presence_penalty, temperature, top_p, or top_k.
+    config_kwargs: Dict[str, Any] = {
+        "response_mime_type": "application/json",
+        "response_schema": ParsedActivity,
+        "system_instruction": (
+            "You are a precise exercise and calorie-burn estimation assistant. "
+            "Break down the user's daily activity description (workouts, cardio, steps, sports) "
+            "into individual activity items with realistic duration_min, steps (when mentioned or "
+            "applicable), intensity ('low', 'moderate', or 'high'), and calories_burned grounded in "
+            "the user's body weight. Ensure total_calories_burned equals the sum of all items' "
+            "calories_burned. Include a brief confidence_note explaining key assumptions."
+        ),
+    }
+    thinking_config = _build_minimal_thinking_config()
+    if thinking_config is not None:
+        config_kwargs["thinking_config"] = thinking_config
+
+    config = types.GenerateContentConfig(**config_kwargs)
+
+    response = client.models.generate_content(
+        model=settings.GEMINI_MODEL,
+        contents=(
+            f"User body weight: {weight_kg} kg. "
+            f"Estimate calories burned for these activities: {raw_text}"
+        ),
+        config=config,
+    )
+    raw_json = (response.text or "").strip()
+    if not raw_json:
+        raise GeminiServiceError("Empty response received from activity parser.")
+
+    try:
+        return ParsedActivity.model_validate_json(raw_json)
+    except ValidationError as exc:
+        logger.warning("Failed to validate Gemini activity JSON: %s", exc)
+        raise GeminiServiceError("AI returned an invalid activity structure. Please try again.") from exc
+
+
 def _generate_plan_summary_sync(goal_stats: Dict[str, Any]) -> str:
     settings = get_settings()
     client = _get_genai_client()
@@ -201,6 +243,20 @@ async def parse_meal_text(text: str) -> ParsedMeal:
             raise GeminiRateLimitError() from exc
         logger.exception("Gemini meal parsing error: %s", exc)
         raise GeminiServiceError("Failed to parse meal nutrition.") from exc
+
+
+async def parse_activity_text(raw_text: str, weight_kg: float | None = None) -> ParsedActivity:
+    resolved_weight = float(weight_kg) if weight_kg is not None else 70.0
+    try:
+        return await asyncio.to_thread(_parse_activity_text_sync, raw_text, resolved_weight)
+    except (GeminiRateLimitError, GeminiServiceError):
+        raise
+    except Exception as exc:
+        if _is_rate_limit_error(exc):
+            logger.warning("Gemini rate limit hit during activity parsing.")
+            raise GeminiRateLimitError() from exc
+        logger.exception("Gemini activity parsing error: %s", exc)
+        raise GeminiServiceError("Failed to parse activity calories burned.") from exc
 
 
 async def generate_plan_summary(goal_stats: Dict[str, Any]) -> str:

@@ -87,6 +87,23 @@ def resolve_target_weight_and_fat_loss(
     return round(derived_target_weight_kg, 2), round(fat_loss_kg, 2)
 
 
+def calculate_day_deficit(
+    baseline_tdee: float,
+    total_calories_eaten: float,
+    total_calories_burned: float = 0.0,
+) -> float:
+    """
+    Calculate the net calorie deficit for a day.
+
+    Formula: (baseline_tdee + total_calories_burned) - total_calories_eaten
+    Positive = deficit, negative = surplus.
+
+    NOTE: If a user logs daily activities (workouts, cardio, steps, sports) dynamically,
+    using activity_level="sedentary" on their goal avoids double-counting workout burn.
+    """
+    return round((baseline_tdee + total_calories_burned) - total_calories_eaten, 1)
+
+
 def calculate_goal_plan(
     *,
     gender: str,
@@ -98,14 +115,28 @@ def calculate_goal_plan(
     target_bf_pct: Optional[float],
     activity_level: str,
     pace: str,
+    maintenance_mode: str = "auto",
+    manual_tdee: Optional[float] = None,
 ) -> GoalCalculationResult:
-    """Compute deterministic fitness targets for a fat-loss goal."""
+    """
+    Compute deterministic fitness targets for a fat-loss goal.
+
+    - When maintenance_mode='auto', TDEE is computed as BMR * activity_multiplier.
+    - When maintenance_mode='manual', manual_tdee is used as the baseline TDEE directly.
+    - Note: Users logging daily activities dynamically should generally choose
+      activity_level='sedentary' to avoid double-counting exercise calories.
+    """
     desired_deficit = PACE_DAILY_DEFICIT_KCAL.get(pace)
     if desired_deficit is None:
         raise ValueError(f"Unsupported pace: {pace!r}")
 
     bmr = calculate_bmr(gender=gender, age=age, height_cm=height_cm, weight_kg=current_weight_kg)
-    tdee = calculate_tdee(bmr=bmr, activity_level=activity_level)
+    if maintenance_mode == "manual":
+        if manual_tdee is None:
+            raise ValueError("manual_tdee is required when maintenance_mode='manual'.")
+        tdee = round(float(manual_tdee), 1)
+    else:
+        tdee = calculate_tdee(bmr=bmr, activity_level=activity_level)
     resolved_target_weight, fat_loss_kg = resolve_target_weight_and_fat_loss(
         current_weight_kg=current_weight_kg,
         target_weight_kg=target_weight_kg,

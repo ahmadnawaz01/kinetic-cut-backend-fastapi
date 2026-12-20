@@ -72,12 +72,62 @@ class LogEntryResponse(BaseModel):
     created_at: datetime
 
 
+class ActivityItem(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: str = Field(..., min_length=1, max_length=200)
+    duration_min: Optional[float] = Field(default=None, ge=0.0)
+    steps: Optional[int] = Field(default=None, ge=0)
+    intensity: Literal["low", "moderate", "high"] = "moderate"
+    calories_burned: float = Field(..., ge=0.0)
+
+
+class ParsedActivity(BaseModel):
+    """Structured output schema used with gemini-3.5-flash-lite for activity parsing."""
+
+    activities: List[ActivityItem] = Field(default_factory=list)
+    total_calories_burned: float = Field(..., ge=0.0)
+    confidence_note: str = Field(..., max_length=500)
+
+
+class ParseActivityResponse(BaseModel):
+    raw_text: str
+    parsed_activity: ParsedActivity
+
+
+class ActivityConfirmRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    date: str = Field(..., pattern=DATE_PATTERN, description="YYYY-MM-DD in user's local timezone")
+    source: LogSource
+    raw_text: str = Field(..., min_length=1, max_length=4000)
+    activities: List[ActivityItem] = Field(..., min_length=1)
+    calories_burned: float = Field(..., ge=0.0)
+
+    @field_validator("date")
+    @classmethod
+    def validate_calendar_date(cls, value: str) -> str:
+        date_cls.fromisoformat(value)
+        return value
+
+
+class ActivityEntry(BaseModel):
+    activity_id: str
+    source: LogSource
+    raw_text: str
+    activities: List[ActivityItem]
+    calories_burned: float
+    created_at: datetime
+
+
 class DailyLogResponse(BaseModel):
     id: str
     user_id: str
     date: str
-    entries: List[LogEntryResponse]
-    total_calories: float
+    entries: List[LogEntryResponse] = Field(default_factory=list)
+    total_calories: float = 0.0
+    activity_entries: List[ActivityEntry] = Field(default_factory=list)
+    total_calories_burned: float = 0.0
     day_deficit: Optional[float] = None
     created_at: datetime
     updated_at: datetime
@@ -113,9 +163,13 @@ class DashboardResponse(BaseModel):
     day_number: Optional[int] = None
     estimated_days: Optional[int] = None
     total_calories: float
+    total_calories_burned: float = 0.0
+    effective_tdee: float = 0.0
     calories_remaining: Optional[float] = None
+    total_deficit_kcal: Optional[float] = None
     day_deficit: Optional[float] = None
     cumulative_deficit: float
     remaining_deficit_to_goal: Optional[float] = None
     logging_streak: int
     entries: List[LogEntryResponse] = Field(default_factory=list)
+    activity_entries: List[ActivityEntry] = Field(default_factory=list)

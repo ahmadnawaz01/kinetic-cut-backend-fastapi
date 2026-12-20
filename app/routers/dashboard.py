@@ -7,16 +7,18 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from app.core.security import get_current_user
 from app.db.mongodb import get_database
 from app.schemas.log import (
+    ActivityEntry,
     DashboardGoalSummary,
     DashboardResponse,
     LogEntryResponse,
 )
+from app.services.math_engine import calculate_day_deficit
 
 router = APIRouter(tags=["Dashboard"])
 
 
 def _compute_logging_streak(logged_dates: Set[str], reference_date: date_cls) -> int:
-    """Count consecutive days with at least one logged entry ending at reference_date (or yesterday)."""
+    """Count consecutive days with at least one meal or activity entry ending at reference_date (or yesterday)."""
     if not logged_dates:
         return 0
 
@@ -56,19 +58,31 @@ async def get_dashboard(
     # Fetch all daily logs for cumulative deficit and streak calculation (scoped to user_id)
     all_logs_cursor = db["daily_logs"].find(
         {"user_id": user_id},
-        {"date": 1, "entries": 1, "day_deficit": 1, "total_calories": 1},
+        {
+            "date": 1,
+            "entries": 1,
+            "activity_entries": 1,
+            "day_deficit": 1,
+            "total_calories": 1,
+            "total_calories_burned": 1,
+        },
     )
     all_logs = await all_logs_cursor.to_list(length=5000)
 
     logged_dates: Set[str] = {
         doc["date"]
         for doc in all_logs
-        if doc.get("date") and len(doc.get("entries", [])) > 0
+        if doc.get("date")
+        and (len(doc.get("entries", [])) > 0 or len(doc.get("activity_entries", [])) > 0)
     }
     logging_streak = _compute_logging_streak(logged_dates, target_date)
 
     today_entries = [LogEntryResponse(**entry) for entry in (today_log or {}).get("entries", [])]
+    today_activities = [
+        ActivityEntry(**entry) for entry in (today_log or {}).get("activity_entries", [])
+    ]
     total_calories = round(float((today_log or {}).get("total_calories", 0.0)), 1)
+    total_calories_burned = round(float((today_log or {}).get("total_calories_burned", 0.0)), 1)
 
     if not active_goal:
         cumulative_deficit = round(
@@ -86,7 +100,10 @@ async def get_dashboard(
             day_number=None,
             estimated_days=None,
             total_calories=total_calories,
+            total_calories_burned=total_calories_burned,
+            effective_tdee=0.0,
             calories_remaining=None,
+            total_deficit_kcal=None,
             day_deficit=(
                 round(float(today_log["day_deficit"]), 1)
                 if today_log and today_log.get("day_deficit") is not None
@@ -96,24 +113,25 @@ async def get_dashboard(
             remaining_deficit_to_goal=None,
             logging_streak=logging_streak,
             entries=today_entries,
+            activity_entries=today_activities,
         )
 
     goal_start_str: str = active_goal["start_date"]
     goal_start_date = date_cls.fromisoformat(goal_start_str)
     day_number = max((target_date - goal_start_date).days + 1, 1)
     tdee = float(active_goal["tdee"])
+    effective_tdee = round(tdee + total_calories_burned, 1)
     daily_calorie_target = float(active_goal["daily_calorie_target"])
     total_deficit_kcal = float(active_goal["total_deficit_kcal"])
     estimated_days = int(active_goal["estimated_days"])
 
     calories_remaining = round(daily_calorie_target - total_calories, 1)
-    day_deficit = (
-        round(float(today_log["day_deficit"]), 1)
-        if today_log and today_log.get("day_deficit") is not None
-        else round(tdee - total_calories, 1)
-        if today_entries
-        else None
-    )
+    if today_entries or today_activities:
+        day_deficit = calculate_day_deficit(tdee, total_calories, total_calories_burned)
+    elif today_log and today_log.get("day_deficit") is not None:
+        day_deficit = round(float(today_log["day_deficit"]), 1)
+    else:
+        day_deficit = None
 
     cumulative_deficit = round(
         sum(
@@ -147,10 +165,14 @@ async def get_dashboard(
         day_number=day_number,
         estimated_days=estimated_days,
         total_calories=total_calories,
+        total_calories_burned=total_calories_burned,
+        effective_tdee=effective_tdee,
         calories_remaining=calories_remaining,
+        total_deficit_kcal=total_deficit_kcal,
         day_deficit=day_deficit,
         cumulative_deficit=cumulative_deficit,
         remaining_deficit_to_goal=remaining_deficit_to_goal,
         logging_streak=logging_streak,
         entries=today_entries,
+        activity_entries=today_activities,
     )
