@@ -1,0 +1,93 @@
+import math
+
+import pytest
+
+from app.services.math_engine import (
+    calculate_bmr,
+    calculate_goal_plan,
+    calculate_tdee,
+)
+
+
+def test_calculate_bmr_male_and_female():
+    # Male: 10*80 + 6.25*180 - 5*30 + 5 = 800 + 1125 - 150 + 5 = 1780
+    assert calculate_bmr("male", 30, 180.0, 80.0) == 1780.0
+    # Female: 10*60 + 6.25*165 - 5*28 - 161 = 600 + 1031.25 - 140 - 161 = 1330.25 -> 1330.2
+    assert calculate_bmr("female", 28, 165.0, 60.0) == round(600 + 1031.25 - 140 - 161, 1)
+
+
+def test_calculate_tdee_multipliers():
+    assert calculate_tdee(1780.0, "sedentary") == round(1780.0 * 1.2, 1)
+    assert calculate_tdee(1780.0, "moderate") == round(1780.0 * 1.55, 1)
+    assert calculate_tdee(1780.0, "very_active") == round(1780.0 * 1.9, 1)
+
+
+def test_goal_plan_with_target_weight():
+    plan = calculate_goal_plan(
+        gender="male",
+        age=30,
+        height_cm=180.0,
+        current_weight_kg=85.0,
+        target_weight_kg=75.0,
+        current_bf_pct=None,
+        target_bf_pct=None,
+        activity_level="moderate",
+        pace="moderate",
+    )
+    assert plan.fat_loss_kg == 10.0
+    assert plan.total_deficit_kcal == 77000.0
+    assert plan.daily_deficit_target == 500.0
+    assert plan.daily_calorie_target == round(plan.tdee - 500.0, 1)
+    assert plan.estimated_days == math.ceil(77000.0 / 500.0)
+
+
+def test_goal_plan_with_target_body_fat_pct():
+    plan = calculate_goal_plan(
+        gender="male",
+        age=28,
+        height_cm=178.0,
+        current_weight_kg=80.0,
+        target_weight_kg=None,
+        current_bf_pct=20.0,
+        target_bf_pct=12.0,
+        activity_level="light",
+        pace="aggressive",
+    )
+    # LBM = 80 * 0.8 = 64.0 kg; target_weight = 64 / 0.88 = 72.73 kg
+    assert plan.target_weight_kg == 72.73
+    assert plan.fat_loss_kg == 7.27
+    assert plan.total_deficit_kcal == round(7.27 * 7700.0, 1)
+    assert plan.daily_deficit_target == 750.0
+    assert plan.estimated_days == math.ceil(plan.total_deficit_kcal / 750.0)
+
+
+def test_goal_plan_safe_calorie_floor():
+    plan = calculate_goal_plan(
+        gender="female",
+        age=35,
+        height_cm=155.0,
+        current_weight_kg=55.0,
+        target_weight_kg=52.0,
+        current_bf_pct=None,
+        target_bf_pct=None,
+        activity_level="sedentary",
+        pace="aggressive",
+    )
+    # Floor for female is 1200 kcal
+    assert plan.daily_calorie_target == 1200.0
+    assert plan.daily_deficit_target == round(plan.tdee - 1200.0, 1)
+
+
+def test_goal_plan_invalid_target_raises():
+    with pytest.raises(ValueError):
+        calculate_goal_plan(
+            gender="male",
+            age=30,
+            height_cm=180.0,
+            current_weight_kg=80.0,
+            target_weight_kg=85.0,
+            current_bf_pct=None,
+            target_bf_pct=None,
+            activity_level="moderate",
+            pace="moderate",
+        )

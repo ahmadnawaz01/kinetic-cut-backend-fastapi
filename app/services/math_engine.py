@@ -1,0 +1,142 @@
+import math
+from dataclasses import dataclass
+from typing import Dict, Optional
+
+KCAL_PER_KG_FAT: float = 7700.0
+
+ACTIVITY_MULTIPLIERS: Dict[str, float] = {
+    "sedentary": 1.2,
+    "light": 1.375,
+    "moderate": 1.55,
+    "active": 1.725,
+    "very_active": 1.9,
+}
+
+PACE_DAILY_DEFICIT_KCAL: Dict[str, float] = {
+    "slow": 300.0,
+    "moderate": 500.0,
+    "aggressive": 750.0,
+}
+
+MIN_SAFE_CALORIES: Dict[str, float] = {
+    "female": 1200.0,
+    "male": 1500.0,
+}
+
+
+@dataclass(frozen=True)
+class GoalCalculationResult:
+    bmr: float
+    tdee: float
+    target_weight_kg: float
+    fat_loss_kg: float
+    total_deficit_kcal: float
+    daily_deficit_target: float
+    daily_calorie_target: float
+    estimated_days: int
+
+
+def calculate_bmr(gender: str, age: int, height_cm: float, weight_kg: float) -> float:
+    """Mifflin-St Jeor equation for Basal Metabolic Rate (kcal/day)."""
+    base = (10.0 * weight_kg) + (6.25 * height_cm) - (5.0 * age)
+    if gender == "male":
+        return round(base + 5.0, 1)
+    if gender == "female":
+        return round(base - 161.0, 1)
+    raise ValueError(f"Unsupported gender: {gender!r}")
+
+
+def calculate_tdee(bmr: float, activity_level: str) -> float:
+    multiplier = ACTIVITY_MULTIPLIERS.get(activity_level)
+    if multiplier is None:
+        raise ValueError(f"Unsupported activity_level: {activity_level!r}")
+    return round(bmr * multiplier, 1)
+
+
+def resolve_target_weight_and_fat_loss(
+    current_weight_kg: float,
+    target_weight_kg: Optional[float],
+    current_bf_pct: Optional[float],
+    target_bf_pct: Optional[float],
+) -> tuple[float, float]:
+    """
+    Determine target weight (kg) and total fat loss required (kg).
+
+    - If target_weight_kg is given, fat loss is (current_weight_kg - target_weight_kg).
+    - Otherwise, compute target weight preserving lean body mass from current/target body fat %.
+    """
+    if target_weight_kg is not None:
+        fat_loss_kg = current_weight_kg - target_weight_kg
+        if fat_loss_kg <= 0:
+            raise ValueError("Target weight must be lower than current weight.")
+        return round(target_weight_kg, 2), round(fat_loss_kg, 2)
+
+    if current_bf_pct is None or target_bf_pct is None:
+        raise ValueError("Either target_weight_kg or both current_bf_pct and target_bf_pct are required.")
+
+    if target_bf_pct >= current_bf_pct:
+        raise ValueError("Target body fat percentage must be lower than current body fat percentage.")
+
+    lean_body_mass_kg = current_weight_kg * (1.0 - (current_bf_pct / 100.0))
+    derived_target_weight_kg = lean_body_mass_kg / (1.0 - (target_bf_pct / 100.0))
+    fat_loss_kg = current_weight_kg - derived_target_weight_kg
+
+    if fat_loss_kg <= 0:
+        raise ValueError("Calculated fat loss must be greater than zero.")
+
+    return round(derived_target_weight_kg, 2), round(fat_loss_kg, 2)
+
+
+def calculate_goal_plan(
+    *,
+    gender: str,
+    age: int,
+    height_cm: float,
+    current_weight_kg: float,
+    target_weight_kg: Optional[float],
+    current_bf_pct: Optional[float],
+    target_bf_pct: Optional[float],
+    activity_level: str,
+    pace: str,
+) -> GoalCalculationResult:
+    """Compute deterministic fitness targets for a fat-loss goal."""
+    desired_deficit = PACE_DAILY_DEFICIT_KCAL.get(pace)
+    if desired_deficit is None:
+        raise ValueError(f"Unsupported pace: {pace!r}")
+
+    bmr = calculate_bmr(gender=gender, age=age, height_cm=height_cm, weight_kg=current_weight_kg)
+    tdee = calculate_tdee(bmr=bmr, activity_level=activity_level)
+    resolved_target_weight, fat_loss_kg = resolve_target_weight_and_fat_loss(
+        current_weight_kg=current_weight_kg,
+        target_weight_kg=target_weight_kg,
+        current_bf_pct=current_bf_pct,
+        target_bf_pct=target_bf_pct,
+    )
+
+    total_deficit_kcal = round(fat_loss_kg * KCAL_PER_KG_FAT, 1)
+
+    safe_floor = MIN_SAFE_CALORIES[gender]
+    raw_target_calories = tdee - desired_deficit
+
+    if raw_target_calories < safe_floor and tdee > safe_floor:
+        daily_calorie_target = round(safe_floor, 1)
+        daily_deficit_target = round(tdee - daily_calorie_target, 1)
+    else:
+        daily_calorie_target = round(max(raw_target_calories, 100.0), 1)
+        daily_deficit_target = round(desired_deficit, 1)
+
+    if daily_deficit_target <= 0:
+        raise ValueError("Daily deficit target must be positive.")
+
+    estimated_days = int(math.ceil(total_deficit_kcal / daily_deficit_target))
+
+    return GoalCalculationResult(
+        bmr=bmr,
+        tdee=tdee,
+        target_weight_kg=resolved_target_weight,
+        fat_loss_kg=fat_loss_kg,
+        total_deficit_kcal=total_deficit_kcal,
+        daily_deficit_target=daily_deficit_target,
+        daily_calorie_target=daily_calorie_target,
+        estimated_days=estimated_days,
+    )
