@@ -383,13 +383,20 @@ def test_meal_logging_two_step_dashboard_and_idor(client: TestClient):
     assert hist.json()["total"] == 2
     assert hist.json()["items"][0]["date"] == "2026-12-20"
 
-    # Delete own entry
+    # Delete own entry -> no entries/activities left, so day_deficit becomes None (no phantom deficit)
     own_del = client.delete(
         f"/api/v1/logs/2026-12-20/entries/{entry_id}",
         headers=_auth_header(token_a),
     )
     assert own_del.status_code == 200
     assert own_del.json()["total_calories"] == 0.0
+    assert own_del.json()["day_deficit"] is None
+
+    # Confirm cumulative_deficit on 2026-12-20 only counts 2026-12-19 (not the empty 2026-12-20)
+    dash_after_del = client.get("/api/v1/dashboard?date=2026-12-20", headers=_auth_header(token_a))
+    assert dash_after_del.status_code == 200
+    assert dash_after_del.json()["day_deficit"] is None
+    assert dash_after_del.json()["cumulative_deficit"] == round(tdee - 535.0, 1)
 
 
 def test_gemini_429_returns_clean_json(client: TestClient):
@@ -563,10 +570,19 @@ def test_activity_logging_dashboard_selective_date_and_idor(client: TestClient):
     d = dash.json()
     assert d["total_calories_burned"] == 420.0
     assert d["effective_tdee"] == round(baseline_tdee + 420.0, 1)
+    assert d["calories_remaining"] == round((goal_resp.json()["daily_calorie_target"] + 420.0) - 535.0, 1)
     assert d["total_deficit_kcal"] == total_deficit_goal
     assert d["day_deficit"] == expected_deficit
     assert d["cumulative_deficit"] == expected_deficit
     assert len(d["activity_entries"]) == 1
+    assert d["macros"]["protein_g"] == 66.3
+    assert d["macros"]["carbs_g"] == 44.5
+    assert d["macros"]["fat_g"] == 7.6
+    macro_pct_sum = round(
+        d["macros"]["protein_pct"] + d["macros"]["carbs_pct"] + d["macros"]["fat_pct"],
+        1,
+    )
+    assert macro_pct_sum == 100.0
 
     # Cross-user IDOR protection
     idor_del = client.delete(

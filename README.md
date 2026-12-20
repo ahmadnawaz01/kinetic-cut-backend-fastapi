@@ -231,8 +231,10 @@ Implemented in `app/services/math_engine.py`:
 - **Pace Mapping:** `slow`: `300 kcal/day` | `moderate`: `500 kcal/day` | `aggressive`: `750 kcal/day`
 - **Safe Calorie Floor:** `1200 kcal` (female) / `1500 kcal` (male)
 - **Estimated Days:** `ceil(total_deficit_kcal / daily_deficit_target)`
-- **Daily Deficit (`calculate_day_deficit`):** `day_deficit = (baseline_tdee + total_calories_burned) - total_calories_eaten` (positive = deficit, negative = surplus)
+- **Daily Deficit (`calculate_day_deficit`):** `day_deficit = (baseline_tdee + total_calories_burned) - total_calories_eaten` (positive = deficit, negative = surplus; `null` if a day has no meals and no activities logged)
 - **Effective TDEE:** `effective_tdee = round(active_goal.tdee + total_calories_burned, 1)`
+- **Calories Remaining:** `calories_remaining = round((daily_calorie_target + total_calories_burned) - total_calories, 1)`
+- **Cumulative Deficit (as of `date`):** Sum of `day_deficit` across non-empty days where `goal.start_date <= log.date <= date` (prevents future days from leaking into historical dashboard views and prevents deleted/empty days from inflating progress)
 
 > **Avoiding Double-Counting Activity Burn:** If a user logs daily workouts, cardio, steps, or sports dynamically via the activity endpoints, set `activity_level: "sedentary"` on their goal so workout calories aren't counted twice.
 
@@ -805,10 +807,19 @@ Auth: Bearer token. Returns active goal summary, progress day number, today's me
   "cumulative_deficit": 3033.5,
   "remaining_deficit_to_goal": 73966.5,
   "logging_streak": 1,
+  "macros": {
+    "protein_g": 66.3,
+    "carbs_g": 44.5,
+    "fat_g": 7.6,
+    "protein_pct": 51.8,
+    "carbs_pct": 34.8,
+    "fat_pct": 13.4
+  },
   "entries": [...],
   "activity_entries": [...]
 }
 ```
+*Note:* `macros` percentages are calculated from the 4/4/9 kcal/g Atwater factors (`protein*4`, `carbs*4`, `fat*9`) and sum to `100.0%` whenever macros are logged (otherwise `0.0%`).
 
 ---
 

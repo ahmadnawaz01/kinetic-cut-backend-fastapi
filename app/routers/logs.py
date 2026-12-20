@@ -583,9 +583,10 @@ async def delete_log_entry(
     active_tdee = await _get_active_goal_tdee(db, user_id)
     total_calories = round(sum(float(e.get("calories", 0.0)) for e in remaining_entries), 1)
     total_calories_burned = round(float(existing_doc.get("total_calories_burned", 0.0)), 1)
+    has_any_log = bool(remaining_entries or existing_doc.get("activity_entries", []))
     day_deficit = (
         calculate_day_deficit(active_tdee, total_calories, total_calories_burned)
-        if active_tdee is not None
+        if active_tdee is not None and has_any_log
         else None
     )
     now = datetime.now(timezone.utc)
@@ -635,9 +636,10 @@ async def delete_activity_entry(
     total_calories_burned = round(
         sum(float(a.get("calories_burned", 0.0)) for a in remaining_activities), 1
     )
+    has_any_log = bool(existing_doc.get("entries", []) or remaining_activities)
     day_deficit = (
         calculate_day_deficit(active_tdee, total_calories, total_calories_burned)
-        if active_tdee is not None
+        if active_tdee is not None and has_any_log
         else None
     )
     now = datetime.now(timezone.utc)

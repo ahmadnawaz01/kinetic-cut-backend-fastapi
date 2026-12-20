@@ -197,6 +197,17 @@ class DashboardGoalSummary(BaseModel):
     ai_summary: str
 
 
+class MacroSummary(BaseModel):
+    """Daily macronutrient totals (grams) and % of macro calories (4/4/9 kcal/g)."""
+
+    protein_g: float = 0.0
+    carbs_g: float = 0.0
+    fat_g: float = 0.0
+    protein_pct: float = 0.0
+    carbs_pct: float = 0.0
+    fat_pct: float = 0.0
+
+
 class DashboardResponse(BaseModel):
     date: str
     has_active_goal: bool
@@ -212,5 +223,6 @@ class DashboardResponse(BaseModel):
     cumulative_deficit: float
     remaining_deficit_to_goal: Optional[float] = None
     logging_streak: int
+    macros: MacroSummary = Field(default_factory=MacroSummary)
     entries: List[LogEntryResponse] = Field(default_factory=list)
     activity_entries: List[ActivityEntry] = Field(default_factory=list)
