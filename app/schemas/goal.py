@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field, model_validator
 
 Gender = Literal["male", "female"]
 ActivityLevel = Literal["sedentary", "light", "moderate", "active", "very_active"]
-Pace = Literal["slow", "moderate", "aggressive"]
+Pace = Literal["slow", "moderate", "aggressive", "custom"]
 MaintenanceMode = Literal["auto", "manual"]
 
 
@@ -53,7 +53,19 @@ class GoalCreateRequest(BaseModel):
         le=8000.0,
         description="User-supplied maintenance calories (required when maintenance_mode='manual')",
     )
-    pace: Pace
+    manual_daily_deficit_kcal: Optional[float] = Field(
+        default=None,
+        gt=0.0,
+        le=2500.0,
+        description="Optional custom daily deficit goal in kcal/day (overrides pace preset)",
+    )
+    manual_daily_calorie_target: Optional[float] = Field(
+        default=None,
+        ge=800.0,
+        le=7500.0,
+        description="Optional custom daily eating calorie target (derives daily deficit from TDEE)",
+    )
+    pace: Pace = "moderate"
     start_date: Optional[str] = Field(
         default=None,
         pattern=r"^\d{4}-\d{2}-\d{2}$",
@@ -72,6 +84,26 @@ class GoalCreateRequest(BaseModel):
 
         if self.maintenance_mode == "manual" and self.manual_tdee is None:
             raise ValueError("manual_tdee is required when maintenance_mode is 'manual'.")
+
+        if self.manual_daily_deficit_kcal is not None and self.manual_daily_calorie_target is not None:
+            raise ValueError(
+                "Provide either manual_daily_deficit_kcal or manual_daily_calorie_target, not both."
+            )
+
+        if (
+            self.pace == "custom"
+            and self.manual_daily_deficit_kcal is None
+            and self.manual_daily_calorie_target is None
+        ):
+            raise ValueError(
+                "When pace is 'custom', provide either manual_daily_deficit_kcal or manual_daily_calorie_target."
+            )
+
+        if (
+            self.manual_daily_deficit_kcal is not None
+            or self.manual_daily_calorie_target is not None
+        ):
+            self.pace = "custom"
 
         has_target_weight = self.target_weight_kg is not None
         has_target_bf = self.target_bf_pct is not None
@@ -110,6 +142,8 @@ class GoalResponse(BaseModel):
     activity_level: ActivityLevel
     maintenance_mode: MaintenanceMode = "auto"
     manual_tdee: Optional[float] = None
+    manual_daily_deficit_kcal: Optional[float] = None
+    manual_daily_calorie_target: Optional[float] = None
     pace: Pace
     bmr: float
     tdee: float

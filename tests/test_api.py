@@ -20,7 +20,13 @@ from app.core.exceptions import GeminiRateLimitError
 from app.core.limiter import limiter
 from app.db.mongodb import get_database
 from app.main import create_app
-from app.schemas.log import ActivityItem, MealItem, ParsedActivity, ParsedMeal
+from app.schemas.log import (
+    ActivityItem,
+    MealItem,
+    ParsedActivity,
+    ParsedMeal,
+    SmartParsedEntry,
+)
 
 
 @dataclass
@@ -443,7 +449,8 @@ def test_goal_with_height_feet_and_manual_maintenance(client: TestClient):
                 "activity_level": "sedentary",
                 "maintenance_mode": "manual",
                 "manual_tdee": 2500.0,
-                "pace": "moderate",
+                "manual_daily_deficit_kcal": 600.0,
+                "pace": "custom",
                 "start_date": "2026-12-20",
             },
         )
@@ -454,7 +461,10 @@ def test_goal_with_height_feet_and_manual_maintenance(client: TestClient):
     assert g["height_inches"] == 10
     assert g["maintenance_mode"] == "manual"
     assert g["tdee"] == 2500.0
-    assert g["daily_calorie_target"] == 2000.0
+    assert g["manual_daily_deficit_kcal"] == 600.0
+    assert g["daily_deficit_target"] == 600.0
+    assert g["daily_calorie_target"] == 1900.0
+    assert g["pace"] == "custom"
 
 
 def test_activity_logging_dashboard_selective_date_and_idor(client: TestClient):
@@ -573,3 +583,107 @@ def test_activity_logging_dashboard_selective_date_and_idor(client: TestClient):
     assert own_del.status_code == 200
     assert own_del.json()["total_calories_burned"] == 0.0
     assert own_del.json()["day_deficit"] == round(baseline_tdee - 535.0, 1)
+
+
+def test_smart_auto_log_text_and_voice(client: TestClient):
+    token = _register_user(client, email="smart@example.com", name="Smart User").json()["access_token"]
+
+    with patch(
+        "app.routers.goals.generate_plan_summary",
+        new=AsyncMock(return_value="Smart logging enabled."),
+    ):
+        goal_resp = client.post(
+            "/api/v1/goals",
+            headers=_auth_header(token),
+            json={
+                "gender": "male",
+                "age": 30,
+                "height_cm": 180,
+                "current_weight_kg": 82,
+                "target_weight_kg": 76,
+                "activity_level": "sedentary",
+                "pace": "moderate",
+                "start_date": "2026-12-20",
+            },
+        )
+        assert goal_resp.status_code == 201
+        baseline_tdee = goal_resp.json()["tdee"]
+
+    combined_parsed = SmartParsedEntry(
+        meals=[
+            MealItem(
+                name="Grilled Chicken Breast",
+                quantity="200g",
+                calories=330.0,
+                protein_g=62.0,
+                carbs_g=0.0,
+                fat_g=7.2,
+            )
+        ],
+        total_meal_calories=330.0,
+        total_protein_g=62.0,
+        total_carbs_g=0.0,
+        total_fat_g=7.2,
+        activities=[
+            ActivityItem(
+                name="Brisk Walking",
+                duration_min=45.0,
+                steps=5000,
+                intensity="moderate",
+                calories_burned=250.0,
+            )
+        ],
+        total_calories_burned=250.0,
+        confidence_note="Estimated using 82 kg body weight.",
+    )
+
+    # Smart text auto-saves BOTH meal and activity in one call
+    with patch("app.routers.logs.parse_smart_entry", new=AsyncMock(return_value=combined_parsed)):
+        r_text = client.post(
+            "/api/v1/logs/smart/text",
+            headers=_auth_header(token),
+            json={
+                "text": "I ate 200g grilled chicken and went for a 45 minute brisk walk",
+                "date": "2026-12-20",
+            },
+        )
+    assert r_text.status_code == 201
+    data = r_text.json()
+    assert data["source"] == "text"
+    assert data["meals_added"] == 1
+    assert data["activities_added"] == 1
+    assert data["daily_log"]["total_calories"] == 330.0
+    assert data["daily_log"]["total_calories_burned"] == 250.0
+    assert data["daily_log"]["day_deficit"] == round((baseline_tdee + 250.0) - 330.0, 1)
+
+    # Smart voice auto-saves BOTH meal and activity on the same date (accumulates totals)
+    with patch(
+        "app.routers.logs.transcribe_audio",
+        new=AsyncMock(return_value="200g grilled chicken and 45 min walk"),
+    ), patch("app.routers.logs.parse_smart_entry", new=AsyncMock(return_value=combined_parsed)):
+        r_voice = client.post(
+            "/api/v1/logs/smart/voice",
+            headers=_auth_header(token),
+            files={"file": ("smart.webm", b"fake-audio-bytes", "audio/webm")},
+            data={"date": "2026-12-20"},
+        )
+    assert r_voice.status_code == 201
+    vdata = r_voice.json()
+    assert vdata["source"] == "voice"
+    assert vdata["daily_log"]["total_calories"] == 660.0
+    assert vdata["daily_log"]["total_calories_burned"] == 500.0
+    assert vdata["daily_log"]["day_deficit"] == round((baseline_tdee + 500.0) - 660.0, 1)
+
+    # Empty extraction returns 422 cleanly without saving
+    empty_parsed = SmartParsedEntry(
+        meals=[],
+        activities=[],
+        confidence_note="No food or activity detected.",
+    )
+    with patch("app.routers.logs.parse_smart_entry", new=AsyncMock(return_value=empty_parsed)):
+        r_empty = client.post(
+            "/api/v1/logs/smart/text",
+            headers=_auth_header(token),
+            json={"text": "hello how are you"},
+        )
+    assert r_empty.status_code == 422

@@ -117,19 +117,21 @@ def calculate_goal_plan(
     pace: str,
     maintenance_mode: str = "auto",
     manual_tdee: Optional[float] = None,
+    manual_daily_deficit_kcal: Optional[float] = None,
+    manual_daily_calorie_target: Optional[float] = None,
 ) -> GoalCalculationResult:
     """
     Compute deterministic fitness targets for a fat-loss goal.
 
     - When maintenance_mode='auto', TDEE is computed as BMR * activity_multiplier.
     - When maintenance_mode='manual', manual_tdee is used as the baseline TDEE directly.
+    - Daily deficit/calorie target:
+      * If manual_daily_deficit_kcal is provided, use it directly.
+      * Else if manual_daily_calorie_target is provided, derive deficit = TDEE - target.
+      * Else use the pace preset ('slow'=300, 'moderate'=500, 'aggressive'=750).
     - Note: Users logging daily activities dynamically should generally choose
       activity_level='sedentary' to avoid double-counting exercise calories.
     """
-    desired_deficit = PACE_DAILY_DEFICIT_KCAL.get(pace)
-    if desired_deficit is None:
-        raise ValueError(f"Unsupported pace: {pace!r}")
-
     bmr = calculate_bmr(gender=gender, age=age, height_cm=height_cm, weight_kg=current_weight_kg)
     if maintenance_mode == "manual":
         if manual_tdee is None:
@@ -137,6 +139,7 @@ def calculate_goal_plan(
         tdee = round(float(manual_tdee), 1)
     else:
         tdee = calculate_tdee(bmr=bmr, activity_level=activity_level)
+
     resolved_target_weight, fat_loss_kg = resolve_target_weight_and_fat_loss(
         current_weight_kg=current_weight_kg,
         target_weight_kg=target_weight_kg,
@@ -146,15 +149,41 @@ def calculate_goal_plan(
 
     total_deficit_kcal = round(fat_loss_kg * KCAL_PER_KG_FAT, 1)
 
-    safe_floor = MIN_SAFE_CALORIES[gender]
-    raw_target_calories = tdee - desired_deficit
+    if manual_daily_deficit_kcal is not None and manual_daily_calorie_target is not None:
+        raise ValueError(
+            "Provide either manual_daily_deficit_kcal or manual_daily_calorie_target, not both."
+        )
 
-    if raw_target_calories < safe_floor and tdee > safe_floor:
-        daily_calorie_target = round(safe_floor, 1)
+    if manual_daily_deficit_kcal is not None:
+        daily_deficit_target = round(float(manual_daily_deficit_kcal), 1)
+        if daily_deficit_target <= 0:
+            raise ValueError("manual_daily_deficit_kcal must be positive.")
+        daily_calorie_target = round(tdee - daily_deficit_target, 1)
+        if daily_calorie_target < 500.0:
+            raise ValueError(
+                "manual_daily_deficit_kcal is too high for the given TDEE (daily target below 500 kcal)."
+            )
+    elif manual_daily_calorie_target is not None:
+        daily_calorie_target = round(float(manual_daily_calorie_target), 1)
         daily_deficit_target = round(tdee - daily_calorie_target, 1)
+        if daily_deficit_target <= 0:
+            raise ValueError(
+                "manual_daily_calorie_target must be lower than TDEE for a fat-loss goal."
+            )
     else:
-        daily_calorie_target = round(max(raw_target_calories, 100.0), 1)
-        daily_deficit_target = round(desired_deficit, 1)
+        desired_deficit = PACE_DAILY_DEFICIT_KCAL.get(pace)
+        if desired_deficit is None:
+            raise ValueError(f"Unsupported pace: {pace!r}")
+
+        safe_floor = MIN_SAFE_CALORIES[gender]
+        raw_target_calories = tdee - desired_deficit
+
+        if raw_target_calories < safe_floor and tdee > safe_floor:
+            daily_calorie_target = round(safe_floor, 1)
+            daily_deficit_target = round(tdee - daily_calorie_target, 1)
+        else:
+            daily_calorie_target = round(max(raw_target_calories, 100.0), 1)
+            daily_deficit_target = round(desired_deficit, 1)
 
     if daily_deficit_target <= 0:
         raise ValueError("Daily deficit target must be positive.")

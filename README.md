@@ -372,7 +372,7 @@ Rate limit: `60/minute` | Auth: Bearer token.
 #### `POST /api/v1/goals`
 Auth: Bearer token. Validates inputs, converts height in feet (+ optional inches) to `height_cm` if provided, computes exact BMR/TDEE (or uses `manual_tdee` when `maintenance_mode="manual"`), calculates deficit/days via `math_engine.py`, generates a 2–4 sentence `ai_summary` via `gemini-3.5-flash-lite`, deactivates previous active goals, and saves the new active goal.
 
-**Request Body (onboarding with weight in kg, height in feet/inches, body fat %, and manual maintenance):**
+**Request Body (full manual mode — height in feet/inches, body fat %, manual maintenance calories & manual daily deficit goal):**
 ```json
 {
   "gender": "male",
@@ -386,10 +386,12 @@ Auth: Bearer token. Validates inputs, converts height in feet (+ optional inches
   "activity_level": "sedentary",
   "maintenance_mode": "manual",
   "manual_tdee": 2500,
-  "pace": "moderate",
+  "manual_daily_deficit_kcal": 600,
+  "pace": "custom",
   "start_date": "2026-12-20"
 }
 ```
+*Alternative:* Instead of `manual_daily_deficit_kcal`, you can pass `manual_daily_calorie_target` (e.g. `1900`) to automatically derive `daily_deficit_target = tdee - manual_daily_calorie_target`.
 
 **Request Body (auto maintenance with `height_cm` and target weight):**
 ```json
@@ -424,7 +426,9 @@ Auth: Bearer token. Validates inputs, converts height in feet (+ optional inches
 - `height`: provide either `height_cm` OR `height_feet` (decimal like `5.83`, or integer feet with optional `height_inches` `0..11.9`)
 - `activity_level`: `"sedentary" | "light" | "moderate" | "active" | "very_active"` (default `"sedentary"`)
 - `maintenance_mode`: `"auto" | "manual"` (default `"auto"`; when `"manual"`, `manual_tdee` is required)
-- `pace`: `"slow" | "moderate" | "aggressive"`
+- `manual_daily_deficit_kcal`: optional custom daily deficit target in kcal/day (overrides `pace` preset and sets `pace="custom"`)
+- `manual_daily_calorie_target`: optional custom daily eating target in kcal/day (derives `daily_deficit_target = tdee - manual_daily_calorie_target` and sets `pace="custom"`; cannot be combined with `manual_daily_deficit_kcal`)
+- `pace`: `"slow" | "moderate" | "aggressive" | "custom"` (default `"moderate"`)
 - `start_date`: optional `YYYY-MM-DD` (defaults to today)
 
 **Response `201 Created`:**
@@ -444,13 +448,15 @@ Auth: Bearer token. Validates inputs, converts height in feet (+ optional inches
   "activity_level": "sedentary",
   "maintenance_mode": "manual",
   "manual_tdee": 2500.0,
-  "pace": "moderate",
+  "manual_daily_deficit_kcal": 600.0,
+  "manual_daily_calorie_target": null,
+  "pace": "custom",
   "bmr": 1771.2,
   "tdee": 2500.0,
-  "daily_calorie_target": 2000.0,
-  "daily_deficit_target": 500.0,
+  "daily_calorie_target": 1900.0,
+  "daily_deficit_target": 600.0,
   "total_deficit_kcal": 46200.0,
-  "estimated_days": 93,
+  "estimated_days": 77,
   "start_date": "2026-12-20",
   "ai_summary": "You are set up for steady fat loss...",
   "is_active": true,
@@ -703,6 +709,61 @@ Auth: Bearer token. Fetches meals (`entries`) and activities (`activity_entries`
 **Response `200 OK`:** `DailyLogResponse`.
 
 **Errors:** `404 Not Found` (no log saved for that date yet), `422` (invalid date format).
+
+---
+
+### Unified Smart Auto-Log (Meal + Activity in One Shot)
+
+Let users type or speak a single message (e.g. *"I ate 2 boiled eggs and rice, and walked 45 minutes"*). The backend automatically detects **both meals and activities**, calculates deterministic totals, saves them to `daily_logs`, and recalculates `day_deficit` in a single request — no separate meal/activity calls needed.
+
+#### `POST /api/v1/logs/smart/text`
+Auth: Bearer token. Automatically parses and saves meals and/or activities.
+
+**Request Body:**
+```json
+{
+  "text": "I ate 200g grilled chicken and went for a 45 minute brisk walk",
+  "date": "2026-12-20"
+}
+```
+*Note:* `date` is optional (`YYYY-MM-DD`, defaults to today).
+
+**Response `201 Created`:**
+```json
+{
+  "raw_text": "I ate 200g grilled chicken and went for a 45 minute brisk walk",
+  "source": "text",
+  "date": "2026-12-20",
+  "meals_added": 1,
+  "activities_added": 1,
+  "parsed": {
+    "meals": [
+      { "name": "Grilled Chicken Breast", "quantity": "200g", "calories": 330.0, "protein_g": 62.0, "carbs_g": 0.0, "fat_g": 7.2 }
+    ],
+    "total_meal_calories": 330.0,
+    "total_protein_g": 62.0,
+    "total_carbs_g": 0.0,
+    "total_fat_g": 7.2,
+    "activities": [
+      { "name": "Brisk Walking", "duration_min": 45.0, "steps": 5000, "intensity": "moderate", "calories_burned": 250.0 }
+    ],
+    "total_calories_burned": 250.0,
+    "confidence_note": "Estimated using active goal body weight of 82 kg."
+  },
+  "daily_log": { "...": "Updated DailyLogResponse with recalculated day_deficit" }
+}
+```
+
+#### `POST /api/v1/logs/smart/voice`
+Auth: Bearer token. Transcribes audio via `gemini-transcribe-1` (`v1beta`), then automatically extracts and saves both meals and activities in one shot.
+
+Accepts `multipart/form-data`:
+- `file`: audio file (max **10 MB**; `audio/webm`, `audio/mp4`, `audio/aac`, `audio/m4a`, `audio/wav`, `audio/ogg`)
+- `date` (optional form field): `YYYY-MM-DD` (defaults to today)
+
+**Response `201 Created`:** Same schema as `POST /api/v1/logs/smart/text` (with `"source": "voice"`).
+
+**Errors:** `400` (empty audio), `413` (>10 MB), `415` (unsupported MIME), `422` (no speech or no meal/activity detected), `429` (Gemini rate limit), `502` (AI service error).
 
 ---
 

@@ -133,6 +133,47 @@ class DailyLogResponse(BaseModel):
     updated_at: datetime
 
 
+class SmartParsedEntry(BaseModel):
+    """Structured output schema for unified meal + activity extraction."""
+
+    meals: List[MealItem] = Field(default_factory=list)
+    total_meal_calories: float = Field(default=0.0, ge=0.0)
+    total_protein_g: float = Field(default=0.0, ge=0.0)
+    total_carbs_g: float = Field(default=0.0, ge=0.0)
+    total_fat_g: float = Field(default=0.0, ge=0.0)
+    activities: List[ActivityItem] = Field(default_factory=list)
+    total_calories_burned: float = Field(default=0.0, ge=0.0)
+    confidence_note: str = Field(..., max_length=500)
+
+
+class SmartTextLogRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    text: str = Field(..., min_length=2, max_length=4000)
+    date: Optional[str] = Field(
+        default=None,
+        pattern=DATE_PATTERN,
+        description="Optional YYYY-MM-DD in user's local timezone (defaults to today)",
+    )
+
+    @field_validator("date")
+    @classmethod
+    def validate_calendar_date(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None:
+            date_cls.fromisoformat(value)
+        return value
+
+
+class SmartAutoLogResponse(BaseModel):
+    raw_text: str
+    source: LogSource
+    date: str
+    meals_added: int
+    activities_added: int
+    parsed: SmartParsedEntry
+    daily_log: DailyLogResponse
+
+
 class PaginatedHistoryResponse(BaseModel):
     page: int
     limit: int

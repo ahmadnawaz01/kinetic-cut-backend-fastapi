@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from app.core.config import get_settings
 from app.core.exceptions import GeminiRateLimitError, GeminiServiceError
-from app.schemas.log import ParsedActivity, ParsedMeal
+from app.schemas.log import ParsedActivity, ParsedMeal, SmartParsedEntry
 
 logger = logging.getLogger(__name__)
 
@@ -178,6 +178,52 @@ def _parse_activity_text_sync(raw_text: str, weight_kg: float) -> ParsedActivity
         raise GeminiServiceError("AI returned an invalid activity structure. Please try again.") from exc
 
 
+def _parse_smart_entry_sync(raw_text: str, weight_kg: float) -> SmartParsedEntry:
+    settings = get_settings()
+    client = _get_genai_client()
+
+    # IMPORTANT: Do NOT pass frequency_penalty, presence_penalty, temperature, top_p, or top_k.
+    config_kwargs: Dict[str, Any] = {
+        "response_mime_type": "application/json",
+        "response_schema": SmartParsedEntry,
+        "system_instruction": (
+            "You are a precise fitness and nutrition logging assistant. "
+            "Analyze the user's single message and automatically separate it into: "
+            "(1) 'meals': food/drinks eaten with name, quantity, calories, protein_g, carbs_g, fat_g; "
+            "(2) 'activities': workouts, cardio, walking, steps, or sports done with name, duration_min, "
+            "steps (if mentioned/applicable), intensity ('low', 'moderate', or 'high'), and calories_burned "
+            "grounded in the user's body weight. "
+            "If only meals are mentioned, leave 'activities' empty and total_calories_burned=0. "
+            "If only activities are mentioned, leave 'meals' empty and meal totals=0. "
+            "Ensure all totals equal the exact sum of their respective items. "
+            "Include a short confidence_note summarizing key assumptions."
+        ),
+    }
+    thinking_config = _build_minimal_thinking_config()
+    if thinking_config is not None:
+        config_kwargs["thinking_config"] = thinking_config
+
+    config = types.GenerateContentConfig(**config_kwargs)
+
+    response = client.models.generate_content(
+        model=settings.GEMINI_MODEL,
+        contents=(
+            f"User body weight: {weight_kg} kg. "
+            f"Extract all meals eaten and activities performed from: {raw_text}"
+        ),
+        config=config,
+    )
+    raw_json = (response.text or "").strip()
+    if not raw_json:
+        raise GeminiServiceError("Empty response received from smart parser.")
+
+    try:
+        return SmartParsedEntry.model_validate_json(raw_json)
+    except ValidationError as exc:
+        logger.warning("Failed to validate Gemini smart entry JSON: %s", exc)
+        raise GeminiServiceError("AI returned an invalid combined log structure. Please try again.") from exc
+
+
 def _generate_plan_summary_sync(goal_stats: Dict[str, Any]) -> str:
     settings = get_settings()
     client = _get_genai_client()
@@ -257,6 +303,20 @@ async def parse_activity_text(raw_text: str, weight_kg: float | None = None) -> 
             raise GeminiRateLimitError() from exc
         logger.exception("Gemini activity parsing error: %s", exc)
         raise GeminiServiceError("Failed to parse activity calories burned.") from exc
+
+
+async def parse_smart_entry(raw_text: str, weight_kg: float | None = None) -> SmartParsedEntry:
+    resolved_weight = float(weight_kg) if weight_kg is not None else 70.0
+    try:
+        return await asyncio.to_thread(_parse_smart_entry_sync, raw_text, resolved_weight)
+    except (GeminiRateLimitError, GeminiServiceError):
+        raise
+    except Exception as exc:
+        if _is_rate_limit_error(exc):
+            logger.warning("Gemini rate limit hit during smart entry parsing.")
+            raise GeminiRateLimitError() from exc
+        logger.exception("Gemini smart entry parsing error: %s", exc)
+        raise GeminiServiceError("Failed to parse combined meal and activity log.") from exc
 
 
 async def generate_plan_summary(goal_stats: Dict[str, Any]) -> str:

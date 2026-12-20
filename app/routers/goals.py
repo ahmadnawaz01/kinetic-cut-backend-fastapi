@@ -29,6 +29,8 @@ def _serialize_goal(goal_doc: Dict[str, Any]) -> GoalResponse:
         activity_level=goal_doc["activity_level"],
         maintenance_mode=goal_doc.get("maintenance_mode", "auto"),
         manual_tdee=goal_doc.get("manual_tdee"),
+        manual_daily_deficit_kcal=goal_doc.get("manual_daily_deficit_kcal"),
+        manual_daily_calorie_target=goal_doc.get("manual_daily_calorie_target"),
         pace=goal_doc["pace"],
         bmr=goal_doc["bmr"],
         tdee=goal_doc["tdee"],
@@ -64,6 +66,8 @@ async def create_goal(
             pace=payload.pace,
             maintenance_mode=payload.maintenance_mode,
             manual_tdee=payload.manual_tdee,
+            manual_daily_deficit_kcal=payload.manual_daily_deficit_kcal,
+            manual_daily_calorie_target=payload.manual_daily_calorie_target,
         )
     except ValueError as exc:
         raise HTTPException(
@@ -104,6 +108,8 @@ async def create_goal(
         "activity_level": payload.activity_level,
         "maintenance_mode": payload.maintenance_mode,
         "manual_tdee": payload.manual_tdee,
+        "manual_daily_deficit_kcal": payload.manual_daily_deficit_kcal,
+        "manual_daily_calorie_target": payload.manual_daily_calorie_target,
         "pace": payload.pace,
         "bmr": plan.bmr,
         "tdee": plan.tdee,

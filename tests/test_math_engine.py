@@ -126,3 +126,41 @@ def test_height_conversion_feet_and_manual_tdee():
     assert plan.tdee == 2600.0
     assert plan.daily_calorie_target == 2100.0
     assert plan.daily_deficit_target == 500.0
+
+
+def test_manual_daily_deficit_and_calorie_target_overrides():
+    plan_def = calculate_goal_plan(
+        gender="male",
+        age=30,
+        height_cm=180.0,
+        current_weight_kg=80.0,
+        target_weight_kg=75.0,
+        current_bf_pct=None,
+        target_bf_pct=None,
+        activity_level="sedentary",
+        pace="custom",
+        maintenance_mode="manual",
+        manual_tdee=2600.0,
+        manual_daily_deficit_kcal=650.0,
+    )
+    assert plan_def.daily_deficit_target == 650.0
+    assert plan_def.daily_calorie_target == 1950.0
+    assert plan_def.estimated_days == math.ceil((5.0 * 7700.0) / 650.0)
+
+    plan_cal = calculate_goal_plan(
+        gender="male",
+        age=30,
+        height_cm=180.0,
+        current_weight_kg=80.0,
+        target_weight_kg=75.0,
+        current_bf_pct=None,
+        target_bf_pct=None,
+        activity_level="sedentary",
+        pace="custom",
+        maintenance_mode="manual",
+        manual_tdee=2600.0,
+        manual_daily_calorie_target=1900.0,
+    )
+    assert plan_cal.daily_calorie_target == 1900.0
+    assert plan_cal.daily_deficit_target == 700.0
+    assert plan_cal.estimated_days == math.ceil((5.0 * 7700.0) / 700.0)

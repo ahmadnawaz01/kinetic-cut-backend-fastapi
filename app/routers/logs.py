@@ -3,7 +3,7 @@ import uuid
 from datetime import date as date_cls, datetime, timezone
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import DESCENDING
 
@@ -16,15 +16,20 @@ from app.schemas.log import (
     ConfirmLogRequest,
     DailyLogResponse,
     LogEntryResponse,
+    LogSource,
     PaginatedHistoryResponse,
     ParseActivityResponse,
     ParseMealPreviewResponse,
     ParseTextRequest,
+    SmartAutoLogResponse,
+    SmartParsedEntry,
+    SmartTextLogRequest,
 )
 from app.services.gemini_service import (
     normalize_audio_mime_type,
     parse_activity_text,
     parse_meal_text,
+    parse_smart_entry,
     transcribe_audio,
 )
 from app.services.math_engine import calculate_day_deficit
@@ -308,6 +313,192 @@ async def confirm_activity_log(
     )
     updated_doc = await db["daily_logs"].find_one({"_id": existing_doc["_id"], "user_id": user_id})
     return _serialize_daily_log(updated_doc)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# Unified Smart Auto-Log (Meal + Activity in One Step)
+# ---------------------------------------------------------------------------
+
+
+async def _apply_smart_entry(
+    *,
+    db: AsyncIOMotorDatabase,
+    user_id: str,
+    log_date: str,
+    source: LogSource,
+    raw_text: str,
+    parsed: SmartParsedEntry,
+) -> SmartAutoLogResponse:
+    if not parsed.meals and not parsed.activities:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Could not detect any meal or activity in your input. Please be more specific.",
+        )
+
+    now = datetime.now(timezone.utc)
+    new_meal_entries = []
+    new_activity_entries = []
+
+    if parsed.meals:
+        meal_cals = round(sum(float(m.calories) for m in parsed.meals), 1)
+        meal_prot = round(sum(float(m.protein_g) for m in parsed.meals), 1)
+        meal_carbs = round(sum(float(m.carbs_g) for m in parsed.meals), 1)
+        meal_fat = round(sum(float(m.fat_g) for m in parsed.meals), 1)
+        new_meal_entries.append(
+            {
+                "entry_id": str(uuid.uuid4()),
+                "source": source,
+                "raw_text": raw_text,
+                "items": [item.model_dump() for item in parsed.meals],
+                "calories": meal_cals,
+                "protein_g": meal_prot,
+                "carbs_g": meal_carbs,
+                "fat_g": meal_fat,
+                "created_at": now,
+            }
+        )
+        # Keep parsed totals strictly deterministic
+        parsed.total_meal_calories = meal_cals
+        parsed.total_protein_g = meal_prot
+        parsed.total_carbs_g = meal_carbs
+        parsed.total_fat_g = meal_fat
+    else:
+        parsed.total_meal_calories = 0.0
+        parsed.total_protein_g = 0.0
+        parsed.total_carbs_g = 0.0
+        parsed.total_fat_g = 0.0
+
+    if parsed.activities:
+        act_burned = round(sum(float(a.calories_burned) for a in parsed.activities), 1)
+        new_activity_entries.append(
+            {
+                "activity_id": str(uuid.uuid4()),
+                "source": source,
+                "raw_text": raw_text,
+                "activities": [item.model_dump() for item in parsed.activities],
+                "calories_burned": act_burned,
+                "created_at": now,
+            }
+        )
+        parsed.total_calories_burned = act_burned
+    else:
+        parsed.total_calories_burned = 0.0
+
+    existing_doc = await db["daily_logs"].find_one({"user_id": user_id, "date": log_date})
+    active_tdee = await _get_active_goal_tdee(db, user_id)
+
+    if existing_doc is None:
+        total_calories = round(
+            sum(float(e["calories"]) for e in new_meal_entries), 1
+        )
+        total_calories_burned = round(
+            sum(float(a["calories_burned"]) for a in new_activity_entries), 1
+        )
+        day_deficit = (
+            calculate_day_deficit(active_tdee, total_calories, total_calories_burned)
+            if active_tdee is not None
+            else None
+        )
+        new_doc: Dict[str, Any] = {
+            "user_id": user_id,
+            "date": log_date,
+            "entries": new_meal_entries,
+            "total_calories": total_calories,
+            "activity_entries": new_activity_entries,
+            "total_calories_burned": total_calories_burned,
+            "day_deficit": day_deficit,
+            "created_at": now,
+            "updated_at": now,
+        }
+        result = await db["daily_logs"].insert_one(new_doc)
+        new_doc["_id"] = result.inserted_id
+        daily_log = _serialize_daily_log(new_doc)
+    else:
+        updated_entries = list(existing_doc.get("entries", [])) + new_meal_entries
+        updated_activities = list(existing_doc.get("activity_entries", [])) + new_activity_entries
+        total_calories = round(sum(float(e.get("calories", 0.0)) for e in updated_entries), 1)
+        total_calories_burned = round(
+            sum(float(a.get("calories_burned", 0.0)) for a in updated_activities), 1
+        )
+        day_deficit = (
+            calculate_day_deficit(active_tdee, total_calories, total_calories_burned)
+            if active_tdee is not None
+            else None
+        )
+        await db["daily_logs"].update_one(
+            {"_id": existing_doc["_id"], "user_id": user_id},
+            {
+                "$set": {
+                    "entries": updated_entries,
+                    "total_calories": total_calories,
+                    "activity_entries": updated_activities,
+                    "total_calories_burned": total_calories_burned,
+                    "day_deficit": day_deficit,
+                    "updated_at": now,
+                }
+            },
+        )
+        updated_doc = await db["daily_logs"].find_one({"_id": existing_doc["_id"], "user_id": user_id})
+        daily_log = _serialize_daily_log(updated_doc)  # type: ignore[arg-type]
+
+    return SmartAutoLogResponse(
+        raw_text=raw_text,
+        source=source,
+        date=log_date,
+        meals_added=len(new_meal_entries),
+        activities_added=len(new_activity_entries),
+        parsed=parsed,
+        daily_log=daily_log,
+    )
+
+
+@router.post("/smart/text", response_model=SmartAutoLogResponse, status_code=status.HTTP_201_CREATED)
+async def smart_log_text(
+    payload: SmartTextLogRequest,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    """Automatically detect, parse, and save both meal and activity calories from a single text message."""
+    user_id = str(current_user["_id"])
+    log_date = payload.date or date_cls.today().isoformat()
+    weight_kg = await _get_active_goal_weight_kg(db, user_id)
+    parsed = await parse_smart_entry(payload.text, weight_kg=weight_kg)
+    return await _apply_smart_entry(
+        db=db,
+        user_id=user_id,
+        log_date=log_date,
+        source="text",
+        raw_text=payload.text,
+        parsed=parsed,
+    )
+
+
+@router.post("/smart/voice", response_model=SmartAutoLogResponse, status_code=status.HTTP_201_CREATED)
+async def smart_log_voice(
+    file: UploadFile = File(...),
+    date: Optional[str] = Form(default=None, description="Optional YYYY-MM-DD (defaults to today)"),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    settings: Settings = Depends(get_settings),
+):
+    """Transcribe a voice clip and automatically detect, parse, and save both meal and activity calories."""
+    if date is not None:
+        _validate_log_date_param(date)
+    log_date = date or date_cls.today().isoformat()
+
+    user_id = str(current_user["_id"])
+    audio_bytes, normalized_mime = await _validate_and_read_audio(file, settings)
+    raw_text = await transcribe_audio(audio_bytes=audio_bytes, mime_type=normalized_mime)
+    weight_kg = await _get_active_goal_weight_kg(db, user_id)
+    parsed = await parse_smart_entry(raw_text, weight_kg=weight_kg)
+    return await _apply_smart_entry(
+        db=db,
+        user_id=user_id,
+        log_date=log_date,
+        source="voice",
+        raw_text=raw_text,
+        parsed=parsed,
+    )
 
 
 # ---------------------------------------------------------------------------
