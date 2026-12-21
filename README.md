@@ -246,11 +246,13 @@ Implemented in `app/services/gemini_service.py`:
 
 - **Audio Transcription (`gemini-transcribe-1`):**
   - Uses a dedicated client configured with `http_options={"api_version": "v1beta"}` (where `gemini-transcribe-1` is served).
+  - Supports **any spoken language** and automatically transcribes/translates the output into **English**.
   - Supports `audio/webm`, `audio/mp4`, `audio/aac`, `audio/m4a` (and `audio/x-m4a`), `audio/wav` (`audio/x-wav`, `audio/wave`), and `audio/ogg` (including codec suffixes like `audio/webm;codecs=opus`).
   - Max file size: **10 MB**.
-  - Reused by both meal and activity voice logging.
-- **Meal Parsing, Activity Parsing & Plan Summary (`gemini-3.5-flash-lite`):**
-  - Uses Pydantic **Structured Outputs** (`response_mime_type="application/json"`, `response_schema=ParsedMeal` / `ParsedActivity`).
+  - Reused by meal, activity, and smart voice logging.
+- **Meal Parsing, Activity Parsing, Smart Auto-Log & Plan Summary (`gemini-3.5-flash-lite`):**
+  - Accepts **any input language** (including transliterated text like Roman Urdu/Hindi) and always outputs all logged item names, quantities, activity names, and `confidence_note` strictly in **English**.
+  - Uses Pydantic **Structured Outputs** (`response_mime_type="application/json"`, `response_schema=ParsedMeal` / `ParsedActivity` / `SmartParsedEntry`).
   - Activity parsing (`parse_activity_text`) injects the user's active goal `current_weight_kg` (or defaults to `70.0 kg`) so calorie-burn estimates are grounded in body weight.
   - Uses `ThinkingConfig(thinking_level=ThinkingLevel.MINIMAL)` when supported by the SDK.
   - Never passes unsupported parameters (`frequency_penalty`, `presence_penalty`, `temperature`, `top_p`, `top_k`).

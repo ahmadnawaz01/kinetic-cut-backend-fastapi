@@ -86,8 +86,9 @@ def _transcribe_audio_sync(audio_bytes: bytes, mime_type: str) -> str:
         model=settings.GEMINI_TRANSCRIBE_MODEL,
         contents=[
             (
-                "Transcribe the spoken meal description verbatim. "
-                "Return only the transcript text without extra commentary."
+                "Transcribe the spoken meal and/or activity description from ANY language "
+                "and translate it accurately into clear, natural English. "
+                "Return only the English transcript text without extra commentary."
             ),
             types.Part.from_bytes(data=audio_bytes, mime_type=mime_type),
         ],
@@ -108,10 +109,12 @@ def _parse_meal_text_sync(text: str) -> ParsedMeal:
         "response_schema": ParsedMeal,
         "system_instruction": (
             "You are a precise nutrition estimation assistant. "
+            "The user input may be in ANY language (including transliterated text like Roman Urdu/Hindi). "
+            "Always translate and output ALL text fields ('name', 'quantity', 'confidence_note') strictly in English. "
             "Break down the user's meal description into individual food items with realistic "
             "calories and macronutrients (protein_g, carbs_g, fat_g). "
             "Ensure total_calories, total_protein_g, total_carbs_g, and total_fat_g equal the "
-            "sum of the items. Provide a short confidence_note noting any assumptions (e.g., portion size)."
+            "sum of the items. Provide a short confidence_note in English noting any assumptions (e.g., portion size)."
         ),
     }
     thinking_config = _build_minimal_thinking_config()
@@ -146,11 +149,13 @@ def _parse_activity_text_sync(raw_text: str, weight_kg: float) -> ParsedActivity
         "response_schema": ParsedActivity,
         "system_instruction": (
             "You are a precise exercise and calorie-burn estimation assistant. "
+            "The user input may be in ANY language (including transliterated text like Roman Urdu/Hindi). "
+            "Always translate and output ALL text fields ('name', 'confidence_note') strictly in English. "
             "Break down the user's daily activity description (workouts, cardio, steps, sports) "
             "into individual activity items with realistic duration_min, steps (when mentioned or "
             "applicable), intensity ('low', 'moderate', or 'high'), and calories_burned grounded in "
             "the user's body weight. Ensure total_calories_burned equals the sum of all items' "
-            "calories_burned. Include a brief confidence_note explaining key assumptions."
+            "calories_burned. Include a brief confidence_note in English explaining key assumptions."
         ),
     }
     thinking_config = _build_minimal_thinking_config()
@@ -188,6 +193,9 @@ def _parse_smart_entry_sync(raw_text: str, weight_kg: float) -> SmartParsedEntry
         "response_schema": SmartParsedEntry,
         "system_instruction": (
             "You are a precise fitness and nutrition logging assistant. "
+            "The user input may be in ANY language (including transliterated text like Roman Urdu/Hindi). "
+            "Always translate and output ALL text fields ('meals[].name', 'meals[].quantity', "
+            "'activities[].name', 'confidence_note') strictly in English. "
             "Analyze the user's single message and automatically separate it into: "
             "(1) 'meals': food/drinks eaten with name, quantity, calories, protein_g, carbs_g, fat_g; "
             "(2) 'activities': workouts, cardio, walking, steps, or sports done with name, duration_min, "
@@ -196,7 +204,7 @@ def _parse_smart_entry_sync(raw_text: str, weight_kg: float) -> SmartParsedEntry
             "If only meals are mentioned, leave 'activities' empty and total_calories_burned=0. "
             "If only activities are mentioned, leave 'meals' empty and meal totals=0. "
             "Ensure all totals equal the exact sum of their respective items. "
-            "Include a short confidence_note summarizing key assumptions."
+            "Include a short confidence_note in English summarizing key assumptions."
         ),
     }
     thinking_config = _build_minimal_thinking_config()
