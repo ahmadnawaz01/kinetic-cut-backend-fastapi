@@ -1,4 +1,5 @@
-from datetime import datetime, timedelta, timezone
+import uuid
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from bson import ObjectId
@@ -25,41 +26,58 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     return pwd_context.verify(plain_password, hashed_password)
 
 
+def new_session_id() -> str:
+    """Generate a unique session nonce stored on the user doc for server-side revocation."""
+    return str(uuid.uuid4())
+
+
 def _create_token(
     subject: str,
     token_type: str,
-    expires_delta: timedelta,
+    session_id: str,
     settings: Settings,
     extra_claims: Optional[Dict[str, Any]] = None,
 ) -> str:
+    """
+    Create a JWT with NO 'exp' claim so it remains valid until the user signs out
+    or signs in again (which rotates/clears active_session_id in MongoDB).
+    """
     now = datetime.now(timezone.utc)
     payload: Dict[str, Any] = {
         "sub": subject,
         "type": token_type,
+        "sid": session_id,
         "iat": int(now.timestamp()),
-        "exp": int((now + expires_delta).timestamp()),
     }
     if extra_claims:
         payload.update(extra_claims)
     return jwt.encode(payload, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
 
 
-def create_access_token(user_id: str, settings: Optional[Settings] = None) -> str:
+def create_access_token(
+    user_id: str,
+    session_id: str,
+    settings: Optional[Settings] = None,
+) -> str:
     cfg = settings or get_settings()
     return _create_token(
         subject=user_id,
         token_type="access",
-        expires_delta=timedelta(minutes=cfg.ACCESS_TOKEN_EXPIRE_MINUTES),
+        session_id=session_id,
         settings=cfg,
     )
 
 
-def create_refresh_token(user_id: str, settings: Optional[Settings] = None) -> str:
+def create_refresh_token(
+    user_id: str,
+    session_id: str,
+    settings: Optional[Settings] = None,
+) -> str:
     cfg = settings or get_settings()
     return _create_token(
         subject=user_id,
         token_type="refresh",
-        expires_delta=timedelta(days=cfg.REFRESH_TOKEN_EXPIRE_DAYS),
+        session_id=session_id,
         settings=cfg,
     )
 
@@ -72,7 +90,12 @@ def decode_token(token: str, expected_type: str, settings: Optional[Settings] = 
         headers={"WWW-Authenticate": "Bearer"},
     )
     try:
-        payload = jwt.decode(token, cfg.JWT_SECRET_KEY, algorithms=[cfg.JWT_ALGORITHM])
+        payload = jwt.decode(
+            token,
+            cfg.JWT_SECRET_KEY,
+            algorithms=[cfg.JWT_ALGORITHM],
+            options={"verify_exp": False},
+        )
     except JWTError as exc:
         raise credentials_exception from exc
 
@@ -83,6 +106,9 @@ def decode_token(token: str, expected_type: str, settings: Optional[Settings] = 
     return payload
 
 
+PERSISTENT_COOKIE_MAX_AGE_SECONDS = 10 * 365 * 24 * 60 * 60  # 10 years (revoked on logout/re-login)
+
+
 def set_refresh_cookie(response: Response, refresh_token: str, settings: Settings) -> None:
     response.set_cookie(
         key=REFRESH_COOKIE_NAME,
@@ -90,7 +116,7 @@ def set_refresh_cookie(response: Response, refresh_token: str, settings: Setting
         httponly=True,
         secure=settings.is_production,
         samesite="lax",
-        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
+        max_age=PERSISTENT_COOKIE_MAX_AGE_SECONDS,
         path="/api/v1/auth",
     )
 
@@ -135,6 +161,15 @@ async def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    active_session_id = user.get("active_session_id")
+    token_session_id = payload.get("sid")
+    if not active_session_id or token_session_id != active_session_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session has been invalidated. Please sign in again.",
             headers={"WWW-Authenticate": "Bearer"},
         )
     return user

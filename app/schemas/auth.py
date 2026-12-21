@@ -29,7 +29,7 @@ class UserPublic(BaseModel):
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
-    expires_in: int
+    expires_in: Optional[int] = None
     user: Optional[UserPublic] = None
 
 

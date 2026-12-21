@@ -302,7 +302,7 @@ Rate limit: `5/minute` | Auth: None | Sets `refresh_token` HttpOnly cookie (`Sam
 {
   "access_token": "<jwt_access_token>",
   "token_type": "bearer",
-  "expires_in": 1800,
+  "expires_in": null,
   "user": {
     "id": "6765...",
     "email": "alex@example.com",
@@ -311,6 +311,7 @@ Rate limit: `5/minute` | Auth: None | Sets `refresh_token` HttpOnly cookie (`Sam
   }
 }
 ```
+*Session behavior:* Tokens have no time-based expiration (`expires_in: null`) and stay valid until the user **signs out** (`POST /api/v1/auth/logout`) or **signs in again** (`POST /api/v1/auth/login`), which rotates/clears `active_session_id` in MongoDB and immediately revokes the previous token.
 
 **Errors:** `409 Conflict` (email already registered), `422 Unprocessable Entity` (validation), `429 Too Many Requests` (rate limit).
 

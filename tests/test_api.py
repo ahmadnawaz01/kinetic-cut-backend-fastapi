@@ -711,3 +711,37 @@ def test_smart_auto_log_text_and_voice(client: TestClient):
             json={"text": "hello how are you"},
         )
     assert r_empty.status_code == 422
+
+
+def test_token_has_no_exp_and_revokes_on_relogin_and_logout(client: TestClient):
+    from jose import jwt
+
+    reg = _register_user(client, email="persist@example.com", name="Persist User")
+    data = reg.json()
+    assert data["expires_in"] is None
+    token_1 = data["access_token"]
+
+    # Confirm no 'exp' claim is present in the JWT payload
+    claims = jwt.get_unverified_claims(token_1)
+    assert "exp" not in claims
+    assert "sid" in claims
+
+    # Token works immediately
+    assert client.get("/api/v1/auth/me", headers=_auth_header(token_1)).status_code == 200
+
+    # Sign in again -> rotates active_session_id, revoking token_1 immediately
+    login_resp = client.post(
+        "/api/v1/auth/login",
+        json={"email": "persist@example.com", "password": "StrongPassword123!"},
+    )
+    assert login_resp.status_code == 200
+    assert login_resp.json()["expires_in"] is None
+    token_2 = login_resp.json()["access_token"]
+
+    assert client.get("/api/v1/auth/me", headers=_auth_header(token_1)).status_code == 401
+    assert client.get("/api/v1/auth/me", headers=_auth_header(token_2)).status_code == 200
+
+    # Sign out -> clears active_session_id, revoking token_2 immediately
+    logout_resp = client.post("/api/v1/auth/logout", headers=_auth_header(token_2))
+    assert logout_resp.status_code == 200
+    assert client.get("/api/v1/auth/me", headers=_auth_header(token_2)).status_code == 401
