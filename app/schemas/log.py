@@ -136,11 +136,21 @@ class DailyLogResponse(BaseModel):
 class SmartParsedEntry(BaseModel):
     """Structured output schema for unified meal + activity extraction."""
 
+    meal_summary: str = Field(
+        default="",
+        max_length=500,
+        description="Clean, natural English summary of ONLY the meals/drinks eaten (empty if none).",
+    )
     meals: List[MealItem] = Field(default_factory=list)
     total_meal_calories: float = Field(default=0.0, ge=0.0)
     total_protein_g: float = Field(default=0.0, ge=0.0)
     total_carbs_g: float = Field(default=0.0, ge=0.0)
     total_fat_g: float = Field(default=0.0, ge=0.0)
+    activity_summary: str = Field(
+        default="",
+        max_length=500,
+        description="Clean, natural English summary of ONLY the activities performed (empty if none).",
+    )
     activities: List[ActivityItem] = Field(default_factory=list)
     total_calories_burned: float = Field(default=0.0, ge=0.0)
     confidence_note: str = Field(..., max_length=500)

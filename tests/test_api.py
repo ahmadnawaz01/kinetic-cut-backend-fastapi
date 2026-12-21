@@ -626,6 +626,7 @@ def test_smart_auto_log_text_and_voice(client: TestClient):
         baseline_tdee = goal_resp.json()["tdee"]
 
     combined_parsed = SmartParsedEntry(
+        meal_summary="200g grilled chicken breast",
         meals=[
             MealItem(
                 name="Grilled Chicken Breast",
@@ -640,6 +641,7 @@ def test_smart_auto_log_text_and_voice(client: TestClient):
         total_protein_g=62.0,
         total_carbs_g=0.0,
         total_fat_g=7.2,
+        activity_summary="45 minutes of brisk walking (5,000 steps)",
         activities=[
             ActivityItem(
                 name="Brisk Walking",
@@ -670,6 +672,12 @@ def test_smart_auto_log_text_and_voice(client: TestClient):
     assert data["activities_added"] == 1
     assert data["daily_log"]["total_calories"] == 330.0
     assert data["daily_log"]["total_calories_burned"] == 250.0
+    assert data["daily_log"]["entries"][0]["raw_text"] == "200g grilled chicken breast"
+    assert data["daily_log"]["activity_entries"][0]["raw_text"] == "45 minutes of brisk walking (5,000 steps)"
+    assert (
+        data["daily_log"]["entries"][0]["raw_text"]
+        != data["daily_log"]["activity_entries"][0]["raw_text"]
+    )
     assert data["daily_log"]["day_deficit"] == round((baseline_tdee + 250.0) - 330.0, 1)
 
     # Smart voice auto-saves BOTH meal and activity on the same date (accumulates totals)

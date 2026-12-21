@@ -344,11 +344,14 @@ async def _apply_smart_entry(
         meal_prot = round(sum(float(m.protein_g) for m in parsed.meals), 1)
         meal_carbs = round(sum(float(m.carbs_g) for m in parsed.meals), 1)
         meal_fat = round(sum(float(m.fat_g) for m in parsed.meals), 1)
+        meal_text = parsed.meal_summary.strip() or ", ".join(
+            f"{m.quantity} {m.name}".strip() for m in parsed.meals
+        )
         new_meal_entries.append(
             {
                 "entry_id": str(uuid.uuid4()),
                 "source": source,
-                "raw_text": raw_text,
+                "raw_text": meal_text,
                 "items": [item.model_dump() for item in parsed.meals],
                 "calories": meal_cals,
                 "protein_g": meal_prot,
@@ -357,12 +360,14 @@ async def _apply_smart_entry(
                 "created_at": now,
             }
         )
-        # Keep parsed totals strictly deterministic
+        # Keep parsed totals and summary strictly deterministic
+        parsed.meal_summary = meal_text
         parsed.total_meal_calories = meal_cals
         parsed.total_protein_g = meal_prot
         parsed.total_carbs_g = meal_carbs
         parsed.total_fat_g = meal_fat
     else:
+        parsed.meal_summary = ""
         parsed.total_meal_calories = 0.0
         parsed.total_protein_g = 0.0
         parsed.total_carbs_g = 0.0
@@ -370,18 +375,24 @@ async def _apply_smart_entry(
 
     if parsed.activities:
         act_burned = round(sum(float(a.calories_burned) for a in parsed.activities), 1)
+        activity_text = parsed.activity_summary.strip() or ", ".join(
+            f"{a.name} ({int(round(a.duration_min))} min)" if a.duration_min else a.name
+            for a in parsed.activities
+        )
         new_activity_entries.append(
             {
                 "activity_id": str(uuid.uuid4()),
                 "source": source,
-                "raw_text": raw_text,
+                "raw_text": activity_text,
                 "activities": [item.model_dump() for item in parsed.activities],
                 "calories_burned": act_burned,
                 "created_at": now,
             }
         )
+        parsed.activity_summary = activity_text
         parsed.total_calories_burned = act_burned
     else:
+        parsed.activity_summary = ""
         parsed.total_calories_burned = 0.0
 
     existing_doc = await db["daily_logs"].find_one({"user_id": user_id, "date": log_date})
